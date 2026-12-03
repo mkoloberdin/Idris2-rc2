@@ -37,6 +37,12 @@ notInlinedStructFieldMarker = "[rc2:not-inlined-struct-field]"
 export
 data StructTable : Type where
 
+||| Resolve a nominal C layout at a literal getField/setField site. An adapter
+||| can supply layouts from imported units on the first dependent access.
+public export
+StructLookup : Type
+StructLookup = String -> Core (Maybe (List (String, CFType)))
+
 ------------------------------------------------------------------------
 -- Phase 1: the named case trees -> RCExp, lambda lifting and ANF
 -- normalisation in one walk (doc/lambda-lifting.md)
@@ -173,18 +179,18 @@ nmFC (NmCrash fc _) = fc
 
 ||| `fieldName` of the C struct `structName`, resolved against the program's
 ||| `%foreign` signatures (`StructTable`).
-structField : {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+structField : {auto st : Ref StructTable StructLookup} ->
               FC -> (structName : String) -> (fieldName : String) -> Core StructField
 structField fc structName fieldName = do
-    tbl <- get StructTable
-    let Just fs = lookup structName tbl
+    resolve <- get StructTable
+    Just fs <- resolve structName
         | Nothing => throw $ GenericMsg fc "[rc2] struct \{structName} is used by getField/setField but appears in no %foreign signature"
     let Just (Element ty isField) = lookupField fieldName fs
         | Nothing => throw $ GenericMsg fc "[rc2] struct \{structName} has no field \{fieldName} in its %foreign declaration"
     pure (MkStructField structName fs fieldName ty isField)
 
 0 Norm : Type -> Type
-Norm a = {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+Norm a = {auto v : Ref VarId Int} -> {auto st : Ref StructTable StructLookup} ->
          {auto l : Ref Lifts LiftState} -> a
 
 mutual
@@ -872,7 +878,7 @@ checkForeignReturn n ret =
 
 ||| One top-level definition, then the lambdas lifted out of it, newest
 ||| first, and their `LiftInfo`s.
-normalizeTop : {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+normalizeTop : {auto v : Ref VarId Int} -> {auto st : Ref StructTable StructLookup} ->
                Name -> NamedDef -> Core (List (Name, RCDef), List (Name, LiftInfo))
 normalizeTop n d = do
     l <- newRef Lifts (MkLiftState n 0 [] [])
@@ -895,7 +901,7 @@ normalizeTop n d = do
 ||| aren't literals (a constructor argument not yet inlined) is left
 ||| out with its lifts, to fail at link time only if it is used.
 export
-normalizeProgram : {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+normalizeProgram : {auto v : Ref VarId Int} -> {auto st : Ref StructTable StructLookup} ->
                    (incremental : Bool) -> Maybe NamedCExp -> List (Name, FC, NamedDef) ->
                    Core (List (Name, RCDef), SortedMap Name LiftInfo)
 normalizeProgram incremental main defs = do

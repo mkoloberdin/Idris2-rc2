@@ -1055,7 +1055,7 @@ foldRCNamesL _  RCNull                    = neutral
 foldRCNamesL _  RCErased                  = neutral
 foldRCNamesL _  RCWorld                   = neutral
 foldRCNamesL _  (RCConst _)               = neutral
-foldRCNamesL _  (RCEmptyCon {})           = neutral
+foldRCNamesL nf (RCEmptyCon n _ t)        = nf.onCon n (Just t)
 
 export
 foldRCNamesR : Monoid m => RCNameFold m -> RCExp -> m

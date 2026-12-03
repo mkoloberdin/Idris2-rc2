@@ -104,6 +104,7 @@ foreignTags = ["CExpr", "RC2", "RefC", "C", "C__collect_safe"]
 ||| payload after the first ':')`. Same selection as upstream's
 ||| `parseCC`: the tag is the text before the first ':' compared
 ||| untrimmed, and a string without ':' has an empty payload.
+export
 selectTag : List String -> Maybe (String, String, String)
 selectTag ccs = go foreignTags
   where

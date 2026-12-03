@@ -100,6 +100,7 @@ import System
 import System.Directory
 import System.File
 
+import Libraries.Data.NameMap as NM
 import Libraries.Utils.Path
 
 %default covering
@@ -667,21 +668,29 @@ rc2Directives = do
 targetOsDirectives : List String -> List String
 targetOsDirectives = filter (isPrefixOf "target-os=")
 
+||| Build an adapter's layout resolver from this source's foreign signatures.
+public export
+ResolveStructLayouts : Type
+ResolveStructLayouts = List (Name, FC, NamedDef) -> Core StructLookup
+
 ||| Phase 1 (lambda lifting and normalisation, `Compiler.RC2.RC`) and
 ||| every later stage, under one `VarId` counter for the whole compile
 ||| (`Compiler.RC2.Util`'s `VarId`; it starts at 1 because
 ||| `Compiler.RC2.DeadVars` reserves 0), with the struct table the
 ||| program's `%foreign` signatures declare.
-lowerProgram : {auto c : Ref Ctxt Defs} -> List String -> (incremental : Bool) -> (roots : List Name) -> Maybe (Bool, Declarations) ->
+lowerProgram : {auto c : Ref Ctxt Defs} -> {default Nothing resolveStruct : Maybe StructLookup} -> List String -> (incremental : Bool) -> (roots : List Name) -> Maybe (Bool, Declarations) ->
                Maybe NamedCExp -> List (Name, FC, NamedDef) -> Core (List (Name, RCDef), SortedMap Name LiftInfo)
-lowerProgram disabled incremental roots declared main defs = do
+lowerProgram {resolveStruct} disabled incremental roots declared main defs = do
     _ <- newRef VarId 1
-    structs <- logTime 3 "rc2: struct table" $ pure $
-           foldl (\acc, (_, _, d) => case d of
-                                        MkNmForeign _ fargs ret => foldl (flip collectStructDefs) (collectStructDefs ret acc) fargs
-                                        _ => acc)
-                 SortedMap.empty defs
-    _ <- newRef StructTable structs
+    resolve <- the (Core StructLookup) $ case resolveStruct of
+      Just resolve => pure resolve
+      Nothing => do
+        structs <- logTime 3 "rc2: struct table" $ pure $
+          foldl (\acc, (_, _, d) => case d of
+                    MkNmForeign _ args ret => foldl (flip collectStructDefs) (collectStructDefs ret acc) args
+                    _ => acc) SortedMap.empty defs
+        pure (\name => pure (SortedMap.lookup name structs))
+    _ <- newRef StructTable resolve
     (preFolded, infos) <- logTime 2 "rc2: Lambda lift + RC normalize" $ normalizeProgram incremental main defs
     -- `Delay` thunks, which their lazy cells memoize (`insertMemoize`).
     let thunks = SortedSet.fromList [n | (n, i) <- SortedMap.toList infos, isDelay i.origin]
@@ -784,9 +793,9 @@ record LoweredProgram where
 ||| Prepare the same RCDefs and validated exports consumed by the C backend.
 ||| Requested IR dumps use outputDir and outfile. No native emitter runs here.
 export
-lowerWholeProgram : {auto c : Ref Ctxt Defs} -> (outputDir, outfile : String) ->
+lowerWholeProgram : {auto c : Ref Ctxt Defs} -> {default Nothing resolveLayouts : Maybe ResolveStructLayouts} -> (outputDir, outfile : String) ->
                     ClosedTerm -> Core LoweredProgram
-lowerWholeProgram outputDir outfile tm = do
+lowerWholeProgram {resolveLayouts} outputDir outfile tm = do
      coreLift_ $ mkdirAll outputDir
      -- All directives share this one `directiveList` (CLI `--directive`
      -- union `%cg rc2 <directive>` source pragmas) -- see
@@ -850,7 +859,8 @@ lowerWholeProgram outputDir outfile tm = do
      -- `dumpstrict`: the table `strictnative` works from (rc2/doc/directives.md)
      when dumpStrict $ maybe (pure ()) (\d => coreLift_ $ writeFile (outputDir </> outfile ++ ".strict") (dumpDeclared d namedR)) declared
      let table : Maybe (Bool, Declarations) = if loose then Nothing else map (\d => (strictOn, d)) declared
-     (defs, liftInfos) <- lowerProgram (disabledStages ++ targetOsDirectives directiveList) False roots table mainR namedR
+     resolve <- traverseOpt (\build => build (namedDefs cdata)) resolveLayouts
+     (defs, liftInfos) <- lowerProgram {resolveStruct = resolve} (disabledStages ++ targetOsDirectives directiveList) False roots table mainR namedR
 
      let lazyCAFs = collectLazyCAFs (namedDefs cdata)
      -- `dumprcexpr`: dump the final RCExp to a `.rcexpr` file -- see
@@ -978,6 +988,7 @@ compileExprWhole c s _ outputDir tm outfile =
 ||| The `""` case mirrors `loadSO appdir ""`'s own short-circuit --
 ||| `incCompile`'s own "this module compiled to no code at all" result
 ||| (`rc2/doc/incremental-compile.md`).
+export
 resolveIncObj : {auto c : Ref Ctxt Defs} -> String -> Core String
 resolveIncObj "" = pure ""
 resolveIncObj mod = do
@@ -991,6 +1002,7 @@ resolveIncObj mod = do
 ||| The `main` function a package build hands over: `compileMain` wraps it as
 ||| `unsafePerformIO _ main`. Any other term has no entry function, and the
 ||| link takes the whole-program path.
+export
 entryOf : {auto c : Ref Ctxt Defs} -> ClosedTerm -> Core (Maybe Name)
 entryOf (App _ (App _ (Ref _ _ run) _) (Ref _ _ entry)) = do
     run' <- getFullName run
@@ -1096,6 +1108,70 @@ compileExpr c s tmpDir outputDir tm outfile = do
        then compileExprInc c s tmpDir outputDir tm outfile
        else compileExprWhole c s tmpDir outputDir tm outfile
 
+||| A single source module after rc2's module-local ownership and
+||| representation passes, including the roots required by other modules.
+public export
+record LoweredModule where
+  constructor MkLoweredModule
+  moduleDefs : List (Name, RCDef)
+  moduleRootsKept : List Name
+  moduleMain : Name
+  moduleDirectives : List String
+  {default [] moduleExports : List (Name, String, List CFType, CFType)}
+
+-- getIncCompileData contains the local definitions but no foreign-export
+-- table. Select names from this unit using the whole-program backend order.
+moduleCExports : {auto c : Ref Ctxt Defs} -> List (Name, FC, NamedDef) -> Core (List (Name, String))
+moduleCExports named = do
+  defs <- get Ctxt
+  let entries = NM.toList defs.foreignExports
+  if null entries then pure [] else do
+    let local = SortedSet.fromList (map (\(n,_,_) => n) named)
+    candidates <- for entries $ \(n,targets) => do
+      full <- getFullName n
+      let cname = lookup "RC2" targets <|> lookup "RefC" targets <|> lookup "C" targets
+      pure (if SortedSet.contains full local then map (full,) cname else Nothing)
+    pure (catMaybes candidates)
+
+export
+lowerIncrementalModule : {auto c : Ref Ctxt Defs} -> {useDeclaredTypes : Bool} ->
+    {default Nothing resolveLayouts : Maybe ResolveStructLayouts} ->
+    (List (Name, FC, NamedDef) -> Core (List (Name, FC, NamedDef))) -> String -> Core (Maybe LoweredModule)
+lowerIncrementalModule {useDeclaredTypes} {resolveLayouts} prepare sourceFile = do
+    cdata <- getIncCompileData False Cases
+    named <- prepare (namedDefs cdata)
+    directiveList <- rc2Directives
+    ndefs <- incrementalCse !(currentNS <$> get Ctxt) (if stageOff NoNatMagic directiveList then named else applyNatMagic named)
+    if isNil ndefs
+       then pure Nothing
+       else do
+         coreDefs <- get Ctxt
+         let disabledStages = nub (stageDirective NoDeadCode :: filter (`elem` directiveList) stageDirectiveNames)
+         selected <- the (Core (List (Name, String))) $ if useDeclaredTypes then moduleCExports named else pure []
+         let exportNames = map fst selected
+         -- Module-local call counts cannot prove that other Idris modules have no callers.
+         (_, namedInl) <- inlineNamed disabledStages Nothing Nothing ndefs
+         roots <- moduleRoots exportNames named
+         (_, namedDead) <- if stageOff NoDeadArgs disabledStages
+                              then pure (Nothing, namedInl)
+                              else logTime 2 "rc2: Dead arguments" $ applyDeadArgs roots Nothing namedInl
+         (_, namedIn) <- raiseNamed disabledStages Nothing namedDead
+         table <- if useDeclaredTypes
+                     then do decl <- logTime 2 "rc2: Module declared types" (declarations namedIn)
+                             pure (Just (optInOn StrictNative directiveList, decl))
+                     else pure Nothing
+         resolve <- traverseOpt (\build => build named) resolveLayouts
+         (defs, _) <- lowerProgram {resolveStruct = resolve} (disabledStages ++ targetOsDirectives directiveList) True roots table Nothing namedIn
+         let ownMain = NS (currentNS coreDefs) (UN (Basic "main"))
+         when ("dumprcexpr" `elem` directiveList) $ do
+             rcexprFile <- getTTCFileName sourceFile "rcexpr"
+             coreLift_ $ writeFile rcexprFile
+                 ("-- " ++ directiveText directiveList ++ "\n" ++
+                  prettyProgram (collectLazyCAFs ndefs) defs)
+         signatures <- the (Core (List (Name, String, List CFType, CFType))) $ if null selected then pure [] else
+           traverse (validateExport (SortedMap.fromList (map (\(n,_,d) => (n,d)) namedIn))) selected
+         pure (Just (MkLoweredModule {moduleExports = signatures} defs roots ownMain directiveList))
+
 ||| `Compiler.Common.Codegen`'s own `incCompileFile` hook -- called
 ||| once per module by `Idris.ProcessIdr.process`, right after that
 ||| module finishes elaborating, with exactly the definitions that
@@ -1109,51 +1185,29 @@ compileExpr c s tmpDir outputDir tm outfile = do
 incCompile : Ref Ctxt Defs -> Ref Syn SyntaxInfo ->
              (sourceFile : String) -> Core (Maybe (String, List String))
 incCompile c s sourceFile = do
-    cdata <- getIncCompileData False Cases
-    ndefs <- incrementalCse !(currentNS <$> get Ctxt) (if stageOff NoNatMagic !rc2Directives then namedDefs cdata else applyNatMagic (namedDefs cdata))
-    if isNil ndefs
-       then pure (Just ("", []))
-            -- No code to generate, but still record that the module
-            -- was incrementally compiled (mirrors Chez's own
-            -- `incCompile` -- `missingIncremental`'s later check needs
-            -- *some* entry to exist, not necessarily a nonempty one).
-       else do
-         coreDefs <- get Ctxt
-         directiveList <- rc2Directives
-         let disabledStages = nub (stageDirective NoDeadCode :: filter (`elem` directiveList) stageDirectiveNames)
-         (_, namedInl) <- inlineNamed disabledStages Nothing Nothing ndefs
-         exportNames <- traverse (\(n, _) => getFullName n) (exported cdata)
-         roots <- moduleRoots exportNames (namedDefs cdata)
-         (_, namedDead) <- if stageOff NoDeadArgs disabledStages
-                              then pure (Nothing, namedInl)
-                              else logTime 2 "rc2: Dead arguments" $ applyDeadArgs roots Nothing namedInl
-         (_, namedIn) <- raiseNamed disabledStages Nothing namedDead
-         (defs, _) <- lowerProgram (disabledStages ++ targetOsDirectives directiveList) True roots Nothing Nothing namedIn
-         let ownMain = NS (currentNS coreDefs) (UN (Basic "main"))
-         let entryCall : RCDef -> Maybe String
-             entryCall (MkRCFun [] _ _ _) = Just "idris2rc2_applyClosure(\{cName ownMain}(), NULL)"
-             entryCall (MkRCFun _ _ _ _) = Just "\{cName ownMain}(NULL)"
-             entryCall _ = Nothing
-         let entryHelper : Maybe (String, String)
-             entryHelper = (\call => (entryHelperName ownMain, call)) <$> (lookup ownMain defs >>= entryCall)
-         when ("dumprcexpr" `elem` directiveList) $ do
-             rcexprFile <- getTTCFileName sourceFile "rcexpr"
-             coreLift_ $ writeFile rcexprFile
-                 ("-- " ++ directiveText directiveList ++ "\n" ++
-                  prettyProgram (collectLazyCAFs ndefs) defs)
-         extraRuntimeFiles <- getExtraRuntime directiveList
-         let inlineRuntime = getInlineRuntime directiveList
-         let injectedRuntime = extraRuntimeFiles ++ (if inlineRuntime == "" then "" else "\n" ++ inlineRuntime)
-         let externStructs = getExternStructs directiveList
-         outC <- getTTCFileName sourceFile "c"
-         outO <- getTTCFileName sourceFile "o"
-         objRel <- getObjFileName sourceFile "o"
-         foreignLibs <- logTime 2 "rc2: incremental C generation" $
-             generateCSourceFile defs [] True entryHelper True injectedRuntime externStructs directiveList False outC
-         Just _ <- logTime 2 "rc2: incremental C compile" $
-             compileCObjectFile outC outO [] ("dumpcc" `elem` directiveList)
-           | Nothing => pure Nothing
-         pure (Just (objRel, foreignLibs))
+    Just program <- lowerIncrementalModule {useDeclaredTypes = False} pure sourceFile | Nothing => pure (Just ("", []))
+    let defs = program.moduleDefs
+    let ownMain = program.moduleMain
+    let directiveList = program.moduleDirectives
+    let entryCall : RCDef -> Maybe String
+        entryCall (MkRCFun [] _ _ _) = Just "idris2rc2_applyClosure(\{cName ownMain}(), NULL)"
+        entryCall (MkRCFun _ _ _ _) = Just "\{cName ownMain}(NULL)"
+        entryCall _ = Nothing
+    let entryHelper : Maybe (String, String)
+        entryHelper = (\call => (entryHelperName ownMain, call)) <$> (lookup ownMain defs >>= entryCall)
+    extraRuntimeFiles <- getExtraRuntime directiveList
+    let inlineRuntime = getInlineRuntime directiveList
+    let injectedRuntime = extraRuntimeFiles ++ (if inlineRuntime == "" then "" else "\n" ++ inlineRuntime)
+    let externStructs = getExternStructs directiveList
+    outC <- getTTCFileName sourceFile "c"
+    outO <- getTTCFileName sourceFile "o"
+    objRel <- getObjFileName sourceFile "o"
+    foreignLibs <- logTime 2 "rc2: incremental C generation" $
+        generateCSourceFile defs [] True entryHelper True injectedRuntime externStructs directiveList False outC
+    Just _ <- logTime 2 "rc2: incremental C compile" $
+        compileCObjectFile outC outO [] ("dumpcc" `elem` directiveList)
+      | Nothing => pure Nothing
+    pure (Just (objRel, foreignLibs))
 
 export
 executeExpr : Ref Ctxt Defs -> Ref Syn SyntaxInfo ->
