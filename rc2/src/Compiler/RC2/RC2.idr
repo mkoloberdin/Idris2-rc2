@@ -892,6 +892,29 @@ lowerWholeProgram {resolveLayouts} outputDir outfile tm = do
 
      pure $ MkLoweredProgram defs liftInfos exportedSigs lazyCAFs directiveList
 
+||| Emit the original C host and prototypes. The executable adapter supplies
+||| external definitions only for workers with a checked native ABI.
+export
+emitProgramC : {auto c : Ref Ctxt Defs} -> LoweredProgram -> SortedSet Name ->
+               (noMain, library : Bool) -> String -> Core (List String)
+emitProgramC program externalBodies noMain library outn = do
+     let directiveList = program.effectiveDirectives
+     -- `extraRuntime=<path>` / `inlineRuntime=<code>`: splice C straight
+     -- into the generated output -- see rc2/doc/directives.md for the
+     -- mechanism, the `inlineRuntime` landmines, and the natural
+     -- `%foreign "C:funcName"` pairing.
+     extraRuntimeFiles <- getExtraRuntime directiveList
+     let inlineRuntime = getInlineRuntime directiveList
+     let injectedRuntime = extraRuntimeFiles ++ (if inlineRuntime == "" then "" else "\n" ++ inlineRuntime)
+
+     -- `externStruct=<name>`: suppress `header`'s own `typedef struct`
+     -- for a name already `typedef`'d by an included header -- see
+     -- rc2/doc/directives.md.
+     let externStructs = getExternStructs directiveList
+
+     generateCSourceFile {externalBodies} program.loweredDefs program.exportSignatures noMain Nothing False
+                         injectedRuntime externStructs directiveList library outn
+
 ||| Whole-program compilation -- generates C for every reachable
 ||| definition in the program (found from `tm`, the real `main`
 ||| `ClosedTerm`) and links it into a single executable in one shot.
@@ -913,7 +936,6 @@ compileExprWhole c s _ outputDir tm outfile =
 
      program <- lowerWholeProgram outputDir outfile tm
      let directiveList = program.effectiveDirectives
-     let defs = program.loweredDefs
      let exportedSigs = program.exportSignatures
 
      -- `nomain`: not a stage disable, only controls whether `Emit.idr`'s
@@ -931,20 +953,8 @@ compileExprWhole c s _ outputDir tm outfile =
      let writeCC = "writecc" `elem` directiveList
      let noCC = "nocc" `elem` directiveList
 
-     -- `extraRuntime=<path>` / `inlineRuntime=<code>`: splice C straight
-     -- into the generated output -- see rc2/doc/directives.md for the
-     -- mechanism, the `inlineRuntime` landmines, and the natural
-     -- `%foreign "C:funcName"` pairing.
-     extraRuntimeFiles <- getExtraRuntime directiveList
-     let inlineRuntime = getInlineRuntime directiveList
-     let injectedRuntime = extraRuntimeFiles ++ (if inlineRuntime == "" then "" else "\n" ++ inlineRuntime)
-
-     -- `externStruct=<name>`: suppress `header`'s own `typedef struct`
-     -- for a name already `typedef`'d by an included header -- see
-     -- rc2/doc/directives.md.
-     let externStructs = getExternStructs directiveList
-
-     foreignLibs <- logTime 2 "rc2: C generation" $ generateCSourceFile defs exportedSigs noMain Nothing False injectedRuntime externStructs directiveList library outn
+     foreignLibs <- logTime 2 "rc2: C generation" $
+         emitProgramC program Data.SortedSet.empty noMain library outn
      let libFile = outputDir </> (if isPrefixOf "lib" outfile then outfile else "lib" ++ outfile) ++ (if sharedLib then ".so" else ".a")
      -- A shared library's code is position independent, and reads the runtime's thread-local
      -- heap through the initial-exec model (the runtime is loaded with the host,

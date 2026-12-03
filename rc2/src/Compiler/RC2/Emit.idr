@@ -1563,6 +1563,7 @@ flushStagedDecls outn h = do
 ||| broke the other). See `rc2/doc/incremental-compile.md`.
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
+                   -> {default Data.SortedSet.empty externalBodies : SortedSet Name}
                    -> List (Name, RCDef)
                    -> (exports : List (Name, String, List CFType, CFType))
                    -> (noMain : Bool)
@@ -1615,7 +1616,10 @@ generateCSourceFile defs0 exports noMain entryHelper dropUnimplementableForeign 
      -- and early validateForeign/MkRCError error detection that ride along --
      -- see `collectDeclarations`'s own doc comment), derived from each
      -- def's own signature alone, no body traversal.
-     traverse_ (uncurry (collectDeclarations unusedForeign)) defs
+     traverse_ (\(n, d) => if library && contains n externalBodies
+                    then do externalMode <- newRef LibraryMode False
+                            collectDeclarations {lm = externalMode} unusedForeign n d
+                    else collectDeclarations unusedForeign n d) defs
      -- Forward-declare (as `extern`) every untagged constructor `defs`
      -- itself references but doesn't own -- a no-op set whenever `defs`
      -- really is the whole program (every such constructor is already
@@ -1654,7 +1658,7 @@ generateCSourceFile defs0 exports noMain entryHelper dropUnimplementableForeign 
      -- before the def's own body text that references them.
      traverse_ (\(n, d) => do
          put OutfileText emptyOutput
-         when (not (contains n unusedForeign)) $ createCFunctions n d
+         unless (contains n unusedForeign || contains n externalBodies) $ createCFunctions n d
          flushStagedDecls outn h
          flushEmitBuffer outn h) defs
      -- `%export` wrappers: additive, generated after every ordinary def

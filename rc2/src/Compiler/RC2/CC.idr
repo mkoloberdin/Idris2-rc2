@@ -65,6 +65,7 @@ clibdirs ds = map (\d => "-L" ++ d) ds
 ||| rc2base) put both. Lets a dependency's native library link
 ||| without the caller having to set IDRIS2_CFLAGS/IDRIS2_LDFLAGS by
 ||| hand.
+export
 depPkgLibDirs : {auto c : Ref Ctxt Defs} -> Core (List String)
 depPkgLibDirs
     = do dirs <- getDirs
