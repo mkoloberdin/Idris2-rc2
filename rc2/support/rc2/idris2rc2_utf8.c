@@ -1,5 +1,13 @@
 #include "idris2rc2_utf8.h"
 
+/* External builds supply both byte classifiers, idris2rc2_utf8Length,
+ * and idris2rc2_utf8ByteOffsetOfChar. */
+#ifdef IDRIS2RC2_EXTERNAL_UTF8
+__attribute__((visibility("hidden"))) uint8_t idris2rc2_utf8IsContinuation(uint8_t);
+__attribute__((visibility("hidden"))) uint8_t idris2rc2_utf8LeadWidth(uint8_t);
+#define isContinuation idris2rc2_utf8IsContinuation
+#define leadByteLen idris2rc2_utf8LeadWidth
+#else
 // A byte >= 0x80 with the pattern 10xxxxxx is a continuation byte -- part
 // of a preceding character, never a boundary of its own.
 static inline int isContinuation(unsigned char b) { return (b & 0xC0) == 0x80; }
@@ -13,6 +21,7 @@ static inline int leadByteLen(unsigned char b) {
   if (b >= 0xF0 && b <= 0xF4) return 4;
   return 0;
 }
+#endif
 
 // Whether a complete n-byte sequence decoded to `cp` is the shortest form
 // of a Unicode scalar value: not overlong, not a surrogate, not past U+10FFFF.
@@ -68,6 +77,7 @@ uint32_t idris2rc2_utf8DecodeAtNul(char const *s, size_t offset, size_t *consume
   return decodeBounded(u, avail, consumed);
 }
 
+#ifndef IDRIS2RC2_EXTERNAL_UTF8
 size_t idris2rc2_utf8Length(char const *s, size_t byteLen) {
   size_t n = 0, offset = 0;
   while (offset < byteLen) {
@@ -88,6 +98,7 @@ size_t idris2rc2_utf8ByteOffsetOfChar(char const *s, size_t byteLen, size_t char
   }
   return offset;
 }
+#endif
 
 int idris2rc2_utf8EncodeLen(uint32_t cp) {
   if (cp < 0x80) return 1;
