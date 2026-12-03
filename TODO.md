@@ -933,3 +933,33 @@ rc2-norepl の最終IR(#396以降)で見積もった。結論は「やっても�
   実行の頻度が低そうなものが中心だが、頻度の高い関数が混ざっているかは見ていない。
 - 再検討の条件: 特殊化を強めて定数だけが違うクローンが増えたとき。そのときの数字
   (`near2.pl`)を取り直してから決める。
+
+## %exportがetaで簡約されたIOの本体を拒否する (2026-12-03)
+
+`%export`した`IO`を返す関数は、本体が`do`で書かれている(`\w => ...`までLiftedに残る)と通るが、
+本体がIO関数の部分適用のままetaで簡約されていると、コンパイルが止まる。#405(`IO ()`の戻り)の
+テストを書いているときに見つけた。#405の前からある制約で、#405とは別。
+
+```idris
+%noinline
+r : IORef Int
+r = unsafePerformIO (newIORef 0)
+
+%export "C:e3_bump"
+bump : Int32 -> IO ()
+bump a = modifyIORef r (+ cast a)     -- 拒否される
+-- bump a = do { n <- readIORef r; writeIORef r (n + cast a) }   -- 通る
+```
+
+- 原因: `RC2.idr`の`%export`の検査(`exportCFSignature`の後、770行目付近)が、コンパイルされた定義の
+  arityを「スカラー引数の数 + (戻りが`IO`なら world の1)」と比べる。`modifyIORef r (...)`のように
+  worldを受け取る関数の部分適用を返す本体は、worldの引数を持たず、arityが1つ足りない。
+- メッセージが的外れ: 「declares 1 scalar argument(s) but its compiled definition has arity 1 --
+  likely an implicit/auto-implicit argument ...」。表示している数は`realArgs`の長さ(world抜き)で、
+  期待しているのはその+1。暗黙引数は無関係。
+- 直し方の案: (a) 定義のarityが期待より1小さい`IO`戻りの本体を、worldを受け取るラムダで包む
+  (etaで展開する)ラッパーにして通す。`emitExportWrapper`が呼び入れる側でworldを補うので、
+  展開は`RC2.idr`の`%export`の登録時に1か所でできるはず。(b) 拒否したまま、メッセージを直す
+  (期待arityと、IOの戻りでworldを数えること、etaで簡約された本体の場合を書く)。(a)が本筋、(b)は最低限。
+- テスト: `rc2/tests/library`に、`do`で書いた`IO ()`の export(#405)がある。etaで簡約した形を
+  足して通ることを確かめる(今は拒否される)。
