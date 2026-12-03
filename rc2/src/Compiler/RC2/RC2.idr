@@ -770,27 +770,24 @@ validateExport byName (n, exportedName) = do
             "[rc2] %export declaration \{exportedName} (\{show n'}) declares \{show (length realArgs)} scalar argument(s) but its compiled definition has arity \{show (Prelude.List.length ldArgs)} -- likely an implicit/auto-implicit argument in its own type signature, which %export doesn't support"
     pure (n', exportedName, realArgs, ret)
 
-||| Whole-program compilation -- generates C for every reachable
-||| definition in the program (found from `tm`, the real `main`
-||| `ClosedTerm`) and links it into a single executable in one shot.
-||| `compileExpr` (below) dispatches here whenever incremental mode
-||| isn't active, and also falls back here from `compileExprInc` when
-||| some import lacks incremental compile data for `rc2` -- see
-||| rc2/doc/incremental-compile.md.
-compileExprWhole : Ref Ctxt Defs
-           -> Ref Syn SyntaxInfo
-           -> (tmpDir : String)
-           -> (outputDir : String)
-           -> ClosedTerm
-           -> (outfile : String)
-           -> Core (Maybe String)
-compileExprWhole c s _ outputDir tm outfile =
-  do let outn = outputDir </> outfile ++ ".c"
-     let outobj = outputDir </> outfile ++ ".o"
-     let outexec = outputDir </> outfile
+||| Whole-program IR after rc2's frontend and representation passes. Foreign
+||| declarations retain their calling conventions and CFTypes in MkRCForeign.
+public export
+record LoweredProgram where
+  constructor MkLoweredProgram
+  loweredDefs : List (Name, RCDef)
+  liftedFunctions : SortedMap Name LiftInfo
+  exportSignatures : List (Name, String, List CFType, CFType)
+  lazyConstants : SortedSet Name
+  effectiveDirectives : List String
 
+||| Prepare the same RCDefs and validated exports consumed by the C backend.
+||| Requested IR dumps use outputDir and outfile. No native emitter runs here.
+export
+lowerWholeProgram : {auto c : Ref Ctxt Defs} -> (outputDir, outfile : String) ->
+                    ClosedTerm -> Core LoweredProgram
+lowerWholeProgram outputDir outfile tm = do
      coreLift_ $ mkdirAll outputDir
-
      -- All directives share this one `directiveList` (CLI `--directive`
      -- union `%cg rc2 <directive>` source pragmas) -- see
      -- rc2/doc/directives.md for the mechanism and full directive list.
@@ -798,16 +795,8 @@ compileExprWhole c s _ outputDir tm outfile =
      -- needs it before `toRCDefs` runs.
      directiveList <- rc2Directives
      let disabledStages = filter (`elem` directiveList) stageDirectiveNames
-     -- `nomain`: not a stage disable, only controls whether `Emit.idr`'s
-     -- `footer` emits a C `main()` -- see rc2/doc/directives.md and
-     -- rc2/doc/export-support.md's "Linking as a library" section.
-     -- `staticlib`/`sharedlib`: a library of the `%export`ed functions, so no `main()` either.
-     let staticLib = "staticlib" `elem` directiveList
-     let sharedLib = "sharedlib" `elem` directiveList
-     when (staticLib && sharedLib) $
+     when (elem "staticlib" directiveList && elem "sharedlib" directiveList) $
          throw $ GenericMsg EmptyFC "[rc2] --directive staticlib and --directive sharedlib cannot be used together"
-     let library = staticLib || sharedLib
-     let noMain = ("nomain" `elem` directiveList) || library
      cdata <- getCompileDataWith ["RC2", "RefC", "C"] False Cases tm
      exportNames <- traverse (\(n, _) => getFullName n) (exported cdata)
      -- Top-level `Delay` definitions onto CAF memoization; whole program
@@ -863,6 +852,7 @@ compileExprWhole c s _ outputDir tm outfile =
      let table : Maybe (Bool, Declarations) = if loose then Nothing else map (\d => (strictOn, d)) declared
      (defs, liftInfos) <- lowerProgram (disabledStages ++ targetOsDirectives directiveList) False roots table mainR namedR
 
+     let lazyCAFs = collectLazyCAFs (namedDefs cdata)
      -- `dumprcexpr`: dump the final RCExp to a `.rcexpr` file -- see
      -- rc2/doc/reading-the-ir.md for the format, rc2/doc/directives.md
      -- for the directive. `directiveText`, wrapped in a `-- ` line
@@ -873,7 +863,7 @@ compileExprWhole c s _ outputDir tm outfile =
      when ("dumprcexpr" `elem` directiveList) $
          coreLift_ $ writeFile (outputDir </> outfile ++ ".rcexpr")
              ("-- " ++ directiveText directiveList ++ "\n" ++
-              prettyProgram (collectLazyCAFs (namedDefs cdata)) defs)
+              prettyProgram lazyCAFs defs)
      when ("dumppending" `elem` directiveList) $
          coreLift_ $ writeFile (outputDir </> outfile ++ ".pending") (pendingReport defs)
 
@@ -890,6 +880,40 @@ compileExprWhole c s _ outputDir tm outfile =
      when ("dumplifts" `elem` directiveList) $
          coreLift_ $ writeFile (outputDir </> outfile ++ ".lifts") (dumpLifts liftInfos)
 
+     pure $ MkLoweredProgram defs liftInfos exportedSigs lazyCAFs directiveList
+
+||| Whole-program compilation -- generates C for every reachable
+||| definition in the program (found from `tm`, the real `main`
+||| `ClosedTerm`) and links it into a single executable in one shot.
+||| `compileExpr` (below) dispatches here whenever incremental mode
+||| isn't active, and also falls back here from `compileExprInc` when
+||| some import lacks incremental compile data for `rc2` -- see
+||| rc2/doc/incremental-compile.md.
+compileExprWhole : Ref Ctxt Defs
+           -> Ref Syn SyntaxInfo
+           -> (tmpDir : String)
+           -> (outputDir : String)
+           -> ClosedTerm
+           -> (outfile : String)
+           -> Core (Maybe String)
+compileExprWhole c s _ outputDir tm outfile =
+  do let outn = outputDir </> outfile ++ ".c"
+     let outobj = outputDir </> outfile ++ ".o"
+     let outexec = outputDir </> outfile
+
+     program <- lowerWholeProgram outputDir outfile tm
+     let directiveList = program.effectiveDirectives
+     let defs = program.loweredDefs
+     let exportedSigs = program.exportSignatures
+
+     -- `nomain`: not a stage disable, only controls whether `Emit.idr`'s
+     -- `footer` emits a C `main()` -- see rc2/doc/directives.md and
+     -- rc2/doc/export-support.md's "Linking as a library" section.
+     -- `staticlib`/`sharedlib`: a library of the `%export`ed functions, so no `main()` either.
+     let staticLib = "staticlib" `elem` directiveList
+     let sharedLib = "sharedlib" `elem` directiveList
+     let library = staticLib || sharedLib
+     let noMain = ("nomain" `elem` directiveList) || library
      -- `dumpcc`: print the C compile/link command(s) to stdout; `writecc`:
      -- write them to a `.cmd` file next to the `.c`; `nocc`: run neither
      -- (rc2/doc/directives.md).
