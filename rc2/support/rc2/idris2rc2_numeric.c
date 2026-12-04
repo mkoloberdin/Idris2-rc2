@@ -144,9 +144,7 @@ IDRIS2RC2_CAST_TO_STRING_UNSIGNED(Bits64, uint64_t, idris2rc2_to_u64)
 // directly. This whole backend is Linux/x86-64 only (see env.sh).
 
 // Nearest double to num/den (both strictly > 0), round to nearest,
-// ties to even. May return +inf on overflow or 0.0 on underflow;
-// subnormals go through ldexp (a second rounding there is possible in
-// principle but not for any input this project exercises).
+// ties to even. May return +inf on overflow or 0.0 on underflow.
 static double idris2rc2_ratio_to_double(mpz_t num_in, mpz_t den_in) {
   if (mpz_sgn(num_in) == 0) return 0.0;        // guard the scaling loops below
   mpz_t num, den, q, r, r2;
@@ -157,13 +155,16 @@ static double idris2rc2_ratio_to_double(mpz_t num_in, mpz_t den_in) {
   long bn = (long)mpz_sizeinbase(num, 2);
   long bd = (long)mpz_sizeinbase(den, 2);
   long s = 53 - (bn - bd);            // scale num by 2^s (or den by 2^-s)
+  // Subnormal binary64 values are integer multiples of 2^-1074.
+  // Round in those units so ldexp cannot round the quotient a second time.
+  if (s > 1074) s = 1074;
   if (s >= 0) mpz_mul_2exp(num, num, (mp_bitcnt_t)s);
   else        mpz_mul_2exp(den, den, (mp_bitcnt_t)(-s));
   mpz_fdiv_qr(q, r, num, den);
 
-  // pin the quotient into [2^52, 2^53); the estimate above is within
-  // one bit either way, so each loop runs at most once or twice.
-  while (mpz_sizeinbase(q, 2) < 53) {
+  // Normal quotients use 53 bits. At the smallest spacing, keep a
+  // shorter quotient (including zero) and use the exact remainder below.
+  while (s < 1074 && mpz_sizeinbase(q, 2) < 53) {
     mpz_mul_2exp(num, num, 1); s += 1;
     mpz_fdiv_qr(q, r, num, den);
   }
