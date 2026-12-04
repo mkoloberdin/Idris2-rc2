@@ -1,0 +1,4 @@
+package tiny
+modules = Test198InlineCallArity.Hidden, Test198InlineCallArity.Provider, Test198InlineCallArity.Tiny
+
+opts = "--no-prelude --inc rc2"
