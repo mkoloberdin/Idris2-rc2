@@ -964,10 +964,15 @@ bump a = modifyIORef r (+ cast a)     -- 拒否される
 - テスト: `rc2/tests/library`に、`do`で書いた`IO ()`の export(#405)がある。etaで簡約した形を
   足して通ることを確かめる(今は拒否される)。
 
-## Emitの`emitConCaseInto`が構造体の幅で腕を絞る (2026-12-04)
+## 構造体ワーカーの結果への case: 残り (2026-12-05)
 
-`Emit.emitConCaseInto`は、構造体を返すワーカー(`RRet n _`)の case で、フィールド数が幅`n`を超える腕を
-`reachable`で落とし、全部落ちると`noAltCrash`を出す。これは Emit でコードを変える処理で、`AGENT.md`の
-「Emitでは変形しない」に反する負債。IRのパスにする: 構造体を返すワーカーの case で、幅を超える腕を
-消し(`mkConCase`が、腕が残らなければ default か crash にする)、Emit は渡された腕をそのまま写すだけにする。
-それが済めば`noAltCrash`と、`emitConCaseInto`の`([], Nothing)`の枝は要らなくなる。
+`DualABI.structSites`が、構造体の幅を超える腕を落とすようになった(#417。それまでは Emit が落としていた)。残り:
+
+- 幅の判定(`fitsStruct`)は、`structAlt`が全部の腕を書き換えた**後**に掛かる。9フィールド以上の腕や、`structRC`が
+  失敗する腕が、到達しない(幅を超える)腕の中にあると、サイト全体が書き換わらずセルのまま残る。先に絞れば、
+  書き換えられるサイトが増える。ただし、どの関数のワーカーが構造体を保つかを決める`casedCallees`も、同じ順序に
+  揃える必要がある。測っていない。
+- 「`RRet n`の被検査値の case は、n フィールドまでの腕だけを持つ」という不変条件は、`rcexpr-lint`で検査していない
+  (`AGENT.md`の方針)。`.rcexpr`の parser が`RRet`をまだ読めない(`rc2/doc/struct-return.md`の「Pipeline placement」の
+  前の節)ので、まず parser に`RRet`のトークンを足す(`libs/rc2base/src/Language/RCExpr/Parser.idr`)。違反すると
+  C のコンパイルエラーになり、沈黙はしない。
