@@ -131,9 +131,31 @@ instructions it adds was not traced).
 
 On rc2-norepl the whole change (this and the push into `let` values) takes
 the object's text from 15,289,381 to 15,225,828 bytes (-0.42%) and the
-`dup`/`drop` calls in its C from 155,502 to 154,698; putting every run in
-canonical form took the text to 15,186,278 bytes but cost the instructions
-above.
+`dup`/`drop` calls in its C from 155,502 to 154,698.
+
+Putting every run in canonical form was tried twice. At #389 it took the text
+to 15,186,278 bytes (-0.67%) but cost the instructions above. Measured again
+on 2026-12-05, after the passes that came later, it no longer helps: the C of
+all 31 `rc2/tests/bench` programs is identical, and on rc2-norepl the C grows
+from 80,689,048 to 80,713,001 bytes, the `dup`/`drop` calls from 153,760 to
+153,861 and the object's text from 15,342,006 to 15,342,708 bytes (+0.005%).
+The rule stays as it is.
+
+Where the growth comes from: only 9 of 6,895 functions with refcount calls
+changed their count (6 up by 105 in all, 3 down by 4). The two largest are
+`Idris.Error.==` (+44) and `Core.Name.compare` (+24). In `compare`'s C the
+base build has several arms ending in `goto join_10483;`, one block shared by
+`JoinPoints` (`join-points.md`); with every run normalised the arms' tails
+(`dup`, `drop`, the comparison, `drop4`) are written out in each arm instead.
+Normalising changes the order and counts of an arm's refcount operations, so
+tails that were equal are no longer, and the join point is lost. Which
+operation of which arm differs was not traced. The IR is shorter (37.20 MB to
+37.12 MB), so the loss is in the C only.
+
+A way to take the gain without the loss would be to run `JoinPoints` before the
+normalisation, or to compare tails up to the order of their refcount
+operations. Neither was tried: the gain it could win back is the -0.67% of
+text of #389 at most, which later passes already made smaller.
 
 ## Common dups
 
