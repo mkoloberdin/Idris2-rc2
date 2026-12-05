@@ -164,6 +164,15 @@ True
 True
 True
 True
+--- subnormal parsing (binary64 bits) ---
+0
+1
+9223372036854775808
+9223372036854775809
+1
+2
+4503599627370495
+4503599627370496
 --- round trip ---
 True
 --- done ---

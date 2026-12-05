@@ -21,12 +21,18 @@ module Test168NumericEdge.DoubleString
 -- README's "Deliberate differences from upstream RefC").
 
 import Data.String
+import Data.Buffer
 
 showD : Double -> String
 showD = show
 
 roundTrips : Double -> Bool
 roundTrips x = cast {to = Double} (show x) == x
+
+parseBits : Buffer -> String -> IO ()
+parseBits buf input = do
+  setDouble buf 0 (cast input)
+  printLn !(getBits64 buf 0)
 
 export
 run : IO ()
@@ -58,6 +64,14 @@ run = do
   printLn (cast {to = Double} "1e10" == 1.0e10)
   printLn (cast {to = Double} "1E10" == 1.0e10)
   printLn (the (Maybe Double) (parseDouble "-123.5e2") == Just (-12350.0))
+
+  putStrLn "--- subnormal parsing (binary64 bits) ---"
+  Just buf <- newBuffer 8 | Nothing => putStrLn "buffer allocation failed"
+  traverse_ (parseBits buf)
+    [ "2.4703282292062327e-324", "2.4703282292062328e-324"
+    , "-2.4703282292062327e-324", "-2.4703282292062328e-324"
+    , "7.4109846876186981e-324", "7.4109846876186982e-324"
+    , "2.22507385850720113e-308", "2.22507385850720114e-308" ]
 
   putStrLn "--- round trip ---"
   printLn (all roundTrips
