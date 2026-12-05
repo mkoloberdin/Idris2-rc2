@@ -128,11 +128,9 @@ Surveyed every `%foreign` declaration in `idris2-src/libs` (206 across
 `"C:..."`/`"RefC:..."` alternative whatsoever. Anything without a
 C-tagged alternative is a function the *pinned reference*
 `idris2 --cg refc` itself cannot call at all -- not an rc2-specific
-gap. Four such spots found, all upstream:
+gap. Three such spots remain, all upstream (`Data.Buffer`'s five primitives were
+fixed upstream by #3873 and the `Data.Buffer.RC2` patch module is gone):
 
-- **`Data.Buffer`**: `setInt8`/`getInt8`/`getInt16`/`setInt64`/
-  `getInt64` -- fixed upstream (#3873 adds `"RefC:..."` tags that name
-  rc2's own runtime symbols); the `Data.Buffer.RC2` patch module is gone.
 - **`Data.Double`**: `unitRoundoff`/`epsilon`/`nan`/`inf` -- patched,
   see `libs/rc2base/README.md`'s "`Data.Double.RC2`" section.
 - **`System.Random`** (contrib): `prim__randomBits32`/
@@ -193,11 +191,11 @@ need, and each would cost more than a one-line `%foreign` declaration
 case needs one specifically.
 
 ## 融合変換のインジェクション
-%transfor同等のものをバックエンドで持っておいてインジェクションできるようする。
-  - CExpの時点で変換する
-  - codeGenや、fastPack, fastConcatの読み替えもこの段階で処理できるようにする。
-  - rc2baseに RC2 の名前で置いた定義も不要にしたい
-    -> 上流に持っていけない定義をブラックリスト化し、不本意だがコンパイラ側で強制的に読み替えを行うようにできれば....
+
+上流が行う再帰の変換をTRMCに都合の良い形へ書き換えたり、複数のループを１つへ併合するフェーズを作成した。
+大量のリストを扱うベンチでは良好な成績を出したものの、現実のワークロードでは差がでなかったため、
+Opt-Inとした。
+
 
 ## `dlsym`のシンボルを`Data.Rel`の`Fun`としてクロージャにする(アイデア、2026-10-19)
 rc2が作ったDLLなら、`dlsym`が返す関数ポインタをrc2ランタイムの`idris2rc2_mkClosure(fn, arity, 0)`でクロージャにし、
@@ -690,21 +688,6 @@ doc/manual/
 ## TagSoupの実装
 もっとモダンなスクレイピングツールがあればいいのだが。HTML相手に正規表現では大げさ過ぎる。
 
-## TTCの`foreignImpl`の指数的な肥大(upstream Idris2の不具合)
-rc2baseは`%foreign_impl`を33件使っている(`System/Concurrency/RC2`、`Data/Buffer/RC2`、`Data/Double/RC2`)。
-upstreamの`Core/Binary.idr`は、TTCを書くときその時点までに溜まった`foreignImpl`の全体を書き込み、読む側
-(`updateForeignImpl`)は重複を除かずに先頭へ足す。そのためimportの段数に対して指数的に増え、
-`Curl/Types.ttc`が137MB、`Curl/TextBuffer.ttc`が315MBになっている(`strings`で`prim__makeMutex`などが
-各51,300回)。rc2base全体のコンパイルで`Fix foreign bindings`が58〜70秒、`TestWebAPI`のコンパイルは
-ピーク約9GBになり、`libs/web/tests/verify.sh`(分割前は`libs/rc2base/tests/verify.sh`)の`ulimit -v 12000000`の下でOOMになることがある。
-最小の再現(`%foreign_impl`を持つ`M0`と、直前2つをimportする`M1`〜`M12`)では`M12.ttc`が6.2MBになる。
-
-`updateForeignImpl`が既にある組を足さないようにする1箇所の修正で、再現は3.7KBのまま増えず、rc2baseを
-作り直した`TestWebAPI`のコンパイルはピーク0.84GB、`Fix foreign bindings`は0.003秒になった(確認済み、
-upstreamの`make test`は未実行)。パッチは`seagull-kamome/Idris2`の`fix_foreign_impl_oom`ブランチ向け。
-upstreamに取り込まれたら`idris2-src`を更新して自作idris2を作り直し、rc2baseを再インストールする。
-`namedirectives`/`cgdirectives`の読み書きにも同じ構造がありそうだが未調査。
-
 ## System.Posix / System.Linux の残り
 `Time`・`Stat`・`Path`・`Fcntl`・`Poll`・`Select`・`Pwd`・`Glob`・`Syslog`・`Process`の拡張・`Signal`の集合とマスク・
 `sigtimedwait`・`sigsuspend`・`sigqueue`・`Dl`・`System.Linux.{Pipe,Timerfd,Signalfd,Inotify,Clock,Dl}`は入った。残り:
@@ -791,8 +774,6 @@ upstreamに取り込まれたら`idris2-src`を更新して自作idris2を作り
 - `cgi`は`SIGKILL`を受けても止まらない子(D状態)を専用のスレッドで回収する。回収を待つ接続が
   あるわけではないが、そのスレッドは子が戻るまで残る。
 
-## HTTPクライアントの一本化
-
 ## HTTPクライアントの一本化の残り
 
 `Network.Async.HTTP.Client.Curl`(`libs/web/doc/async-http-client.md`)ができ、
@@ -859,6 +840,7 @@ IR・Cが完全に同じだった。#403の後では、取り戻せるのは tex
 
 使われ方の不動点で世界を取り戻すとき(上)に、ループのスロットの扱い(`worldUse`の`RLoop`の節、
 `paramAliases`)もまとめて見直す。`stateLoop`の判定はそのとき使える。
+
 ## 派生`compare`(`Ord`)の専用処理 (2026-12-02)
 
 派生した`Ord`の`compare`は、コンストラクタごとの腕の中に「相手のタグを返すだけの case」を
