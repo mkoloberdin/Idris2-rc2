@@ -581,9 +581,8 @@ data RCExp : Type where
      RForce : FC -> LazyReason -> (v : RCLocal) -> (postDrop : List LocalId) -> RCExp
      ||| A join point: `scope`, whose tail positions may jump to `body` under
      ||| `label`, binding `params`. Only produced by `Compiler.RC2.JoinPoints`,
-     ||| the last pass (`doc/join-points.md`): several analyses here
-     ||| (`mentionsLocal`, `countUsesR`, ...) do not look inside one, so a pass
-     ||| put after it must teach them first.
+     ||| the last pass (`doc/join-points.md`). The walks written on `nodeRefs` and `childScopes` (`freeLocalsR`,
+     ||| `mentionsLocal`, `countUsesR`, `mentionedLocals`) look inside one: `params` bind in `body`, `scope` binds nothing.
      RJoin : FC -> (label : Nat) -> (params : List (LocalId, Rep)) -> (scope : RCExp) -> (body : RCExp) -> RCExp
      ||| Jump to the enclosing `RJoin` named `label`, its params taking `args`.
      RJump : FC -> (label : Nat) -> (args : List RCLocal) -> RCExp
@@ -724,6 +723,12 @@ data RefKind
 ||| node, where locals sit: no clause is a catch-all, so a node kind added to `RCExp` is a compile error here
 ||| until it says where its locals are. The order within a node is the order `directReads` has always
 ||| returned them in.
+|||
+||| Adding a kind of node to `RCExp`: say where its locals are here, whether it carries a `postDrop` in
+||| `mapPostDrops`, and what it has below it in `children`, `childScopes`, `withChildren`, `mapChildren` and
+||| `traverseChildren`. Every walk of locals (`freeLocalsR`, `mentionsLocal`, `countUsesR`, `mentionedLocals`,
+||| `directReads`, `stripOwnershipWith`) is written on these, so nothing else needs to learn the node. The
+||| unit test `rc2/tests/unit` (`Refs.idr`) takes one node of each kind: add the new one to its `corpus`.
 export
 nodeRefs : RCExp -> List (RefKind, RCLocal)
 nodeRefs (RV _ l) = [(Operand, l)]
@@ -760,6 +765,45 @@ nodeRefs (RDelay _ _ _ caps) = map (Operand,) caps
 nodeRefs (RForce _ _ v pd) = (Operand, v) :: map ((PostDrop,) . RCLoc) pd
 nodeRefs (RJoin {}) = []
 nodeRefs (RJump _ _ args) = map (Operand,) args
+
+||| `e` with `f` applied to the `postDrop` (or `prologueDrop`) list of the node itself, not of its children: the
+||| twin of `nodeRefs`' `PostDrop` entries (the unit test checks that the two agree, node by node). A node
+||| without such a list is returned as it is, each kind named so that a new one has to say which it is.
+export
+mapPostDrops : (List LocalId -> List LocalId) -> RCExp -> RCExp
+mapPostDrops f (RAppNameRep {sameLen} fc n argReps retRep pd args) = RAppNameRep fc n argReps retRep (f pd) args
+mapPostDrops f (RAppFFIInline fc ccs fargs ret pd args) = RAppFFIInline fc ccs fargs ret (f pd) args
+mapPostDrops f (ROp fc lazy op args pd) = ROp fc lazy op args (f pd)
+mapPostDrops f (RExtPrim fc lazy p args pd) = RExtPrim fc lazy p args (f pd)
+mapPostDrops f (RStructGet fc sv sf pd) = RStructGet fc sv sf (f pd)
+mapPostDrops f (RStructSet fc sv sf val pd) = RStructSet fc sv sf val (f pd)
+mapPostDrops f (RFill fc cell k val pd) = RFill fc cell k val (f pd)
+mapPostDrops f (RCmpCase fc op args pd t e) = RCmpCase fc op args (f pd) t e
+mapPostDrops f (RForce fc lr v pd) = RForce fc lr v (f pd)
+mapPostDrops f (RLoopContinue fc args pd) = RLoopContinue fc args (f pd)
+mapPostDrops f (RLoop {sameLen} fc ps initial pd k) = RLoop fc ps initial (f pd) k
+mapPostDrops _ e@(RV {}) = e
+mapPostDrops _ e@(RAppName {}) = e
+mapPostDrops _ e@(RUnderApp {}) = e
+mapPostDrops _ e@(RApp {}) = e
+mapPostDrops _ e@(RLet {}) = e
+mapPostDrops _ e@(RCon {}) = e
+mapPostDrops _ e@(RRetPack {}) = e
+mapPostDrops _ e@(RStackCon {}) = e
+mapPostDrops _ e@(RConCase {}) = e
+mapPostDrops _ e@(RConstCase {}) = e
+mapPostDrops _ e@(RPrimVal {}) = e
+mapPostDrops _ e@(RErased {}) = e
+mapPostDrops _ e@(RCrash {}) = e
+mapPostDrops _ e@(RDup {}) = e
+mapPostDrops _ e@(RDrop {}) = e
+mapPostDrops _ e@(RFree {}) = e
+mapPostDrops _ e@(RReleaseReuse {}) = e
+mapPostDrops _ e@(RReuseOffer {}) = e
+mapPostDrops _ e@(RMemoize {}) = e
+mapPostDrops _ e@(RDelay {}) = e
+mapPostDrops _ e@(RJoin {}) = e
+mapPostDrops _ e@(RJump {}) = e
 
 ||| The children of `e`, each with the locals it binds for that child alone: a `let`'s variable for its body, an
 ||| alternative's fields for that alternative, a loop's parameters for its body, a join point's parameters for its
@@ -818,15 +862,10 @@ mentionedLocalsAcc : SortedSet RCLocal -> RCExp -> SortedSet RCLocal
 mentionedLocalsAcc acc e =
     foldl mentionedLocalsAcc (insertAll (map snd (nodeRefs e)) acc) (children e)
 
-||| Every `RCLocal` named in a *use* position anywhere in `e` --
-||| `freeLocalsR` without the binder subtraction, and without its
-||| pre-`Compiler.RC2.Loop` scope: every post-`Loop`/`DualABI`
-||| constructor (`RLoop`, `RLoopContinue`, `RAppNameRep`,
-||| `RAppFFIInline`) is covered here too, since this one's only caller
-||| (`Compiler.RC2.DeadVars`) runs at the very end of the pipeline,
-||| where all four genuinely occur. `freeLocalsR` falls through to
-||| `empty` for them -- harmless for its own callers, which all run
-||| before those constructors exist.
+||| Every `RCLocal` named anywhere in `e`, in a position of any `RefKind` (`nodeRefs`): operands and
+||| the ownership positions alike, a `postDrop` entry included. `freeLocalsR`, `mentionsLocal` and `countUsesR`
+||| count only the `isUse` kinds and respect binders; this one is for the caller that asks "is it named at
+||| all" (`Compiler.RC2.DeadVars`, at the very end of the pipeline).
 |||
 ||| Deliberately *not* subtracting binders is what lets a caller ask
 ||| the question once for a whole definition instead of once per
@@ -897,10 +936,9 @@ ownedUsedGo targets wanted st@(_, found) e =
     step (RReleaseReuse _ v body) = ownedUsedGo targets wanted (hit st (RCLoc v)) body
     step (RReuseOffer _ sc dupOnShared dropOnUnique body) =
         ownedUsedGo targets wanted (hits (hits (hit st (RCLoc sc)) (map RCLoc dupOnShared)) (map RCLoc dropOnUnique)) body
-    -- `freeLocalsR` has no case for either and falls through to `empty`;
-    -- covering them here is strictly more conservative, and neither can
-    -- occur at `Compiler.RC2.RC`'s own stage anyway (both are built
-    -- later, by `Compiler.RC2.Loop`).
+    -- `Compiler.RC2.RC` never sees either (both are built later, by
+    -- `Compiler.RC2.Loop`); they are covered here so that this walk stays
+    -- right for a tree that has one.
     step (RLoop _ _ initial prologueDrop body) =
         ownedUsedGo targets wanted (hits (hits st initial) (map RCLoc prologueDrop)) body
     step (RLoopContinue _ args postDrop) = hits (hits st args) (map RCLoc postDrop)
@@ -937,6 +975,12 @@ mentionsLocal : RCLocal -> RCExp -> Bool
 mentionsLocal l e =
     any (\(k, x) => isUse k && x == l) (nodeRefs e)
     || any (\(bs, c) => not (elem l (map RCLoc bs)) && mentionsLocal l c) (childScopes e)
+
+||| `contains l (mentionedLocals e)` without building the set: `l` named in any kind of position anywhere in
+||| `e`, binders ignored; it stops at the first hit.
+export
+namedAnywhere : RCLocal -> RCExp -> Bool
+namedAnywhere l e = any ((== l) . snd) (nodeRefs e) || any (namedAnywhere l) (children e)
 
 ||| How many times `l` is referenced anywhere in `e` -- unlike
 ||| `freeLocalsR`'s set (which collapses repeats), RC.idr's
