@@ -20,7 +20,7 @@ mutualLoopTag : String
 mutualLoopTag = "rc2_mutualLoop"
 
 ||| The prefix of an ordinary dual-ABI worker's name (`DualABI.freshName`), and
-||| of an FFI worker's. `isMutualLoopWorker` recognises a worker by it.
+||| of an FFI worker's. `isWorkerName` and `isMutualLoopWorker` recognise a worker by it.
 export
 workerPrefix, ffiWorkerPrefix : String
 workerPrefix = "idris2rc2_worker_"
@@ -40,6 +40,13 @@ export
 isMutualLoopMerged : Name -> Bool
 isMutualLoopMerged (MN s _) = s == mutualLoopTag
 isMutualLoopMerged _ = False
+
+||| A worker `DualABI` made (`synthesizeWorker`, `applyStructReturn`): not a
+||| `%foreign` one (`ffiWorkerPrefix`), whose C function takes the world for real.
+export
+isWorkerName : Name -> Bool
+isWorkerName (MN s _) = isPrefixOf workerPrefix s
+isWorkerName _ = False
 
 ||| A struct-return worker synthesised for a `MutualLoop`-merged function
 ||| (`Compiler.RC2.DualABI.applyStructReturn`, `freshName`'s
