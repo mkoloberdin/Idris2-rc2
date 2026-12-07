@@ -183,8 +183,34 @@ structField fc structName fieldName = do
         | Nothing => throw $ GenericMsg fc "[rc2] struct \{structName} has no field \{fieldName} in its %foreign declaration"
     pure (MkStructField structName fs fieldName ty isField)
 
+data Arities : Type where
+
+||| How many parameters each function takes: the program's own, and in an
+||| incremental compile the imported ones, from their compiled definitions
+||| (doc/incremental-compile.md, "Calls of the wrong arity").
+record ArityTable where
+  constructor MkArityTable
+  own : SortedMap Name Nat
+  incremental : Bool
+
+arityOf : {auto c : Ref Ctxt Defs} -> {auto ar : Ref Arities ArityTable} -> Name -> Core (Maybe Nat)
+arityOf n = do
+    t <- get Arities
+    case lookup n (own t) of
+         Just a => pure (Just a)
+         Nothing =>
+             if not (incremental t) then pure Nothing
+             else do
+                 defs <- get Ctxt
+                 Just gdef <- lookupCtxtExact n (gamma defs)
+                     | Nothing => pure Nothing
+                 pure $ case compexpr gdef of
+                     Just (MkFun args _) => Just (length args)
+                     _ => Nothing
+
 0 Norm : Type -> Type
-Norm a = {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+Norm a = {auto c : Ref Ctxt Defs} -> {auto ar : Ref Arities ArityTable} ->
+         {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
          {auto l : Ref Lifts LiftState} -> a
 
 mutual
@@ -230,7 +256,7 @@ mutual
 
     normalize : Norm (Frame -> NamedCExp -> Core RCExp)
     normalize fr (NmLocal fc x) = pure $ RV fc (RCLoc !(lookupVar fr x))
-    normalize fr (NmRef fc n) = pure $ RAppName fc Nothing n []
+    normalize fr (NmRef fc n) = call fc n []
     normalize fr (NmLam fc x b) = lambda fr fc FromLambda [x] b
     -- A body that is already a value computes nothing when forced, so it
     -- is that value, with no cell; `RForce` returns a non-cell as is
@@ -257,7 +283,7 @@ mutual
         isValue (NmCon _ _ _ _ args) = all atom args
         isValue _ = False
     normalize fr (NmApp fc (NmRef _ n) args) =
-        bindMany fr args (\locs => pure $ RAppName fc Nothing n locs)
+        bindMany fr args (call fc n)
     normalize fr e@(NmApp fc _ _) = applyChain fr fc e
     normalize fr (NmForce fc lr t) = bindOne fr t (\tl => pure $ RForce fc lr tl [])
     normalize fr (NmLet fc x val body) = do
@@ -326,6 +352,21 @@ mutual
         (base, []) => normalize fr base
         (base, x :: xs) =>
             bindOne fr base (\basel => bindOne fr x (\xl => bindMany fr xs (\xsl => pure $ RApp fc Nothing basel (xl ::: xsl))))
+
+    ||| A call of a global, made to take as many arguments as the function
+    ||| has parameters: fewer is a partial application, more applies its
+    ||| result to the rest. Upstream does this for a whole program only
+    ||| (doc/incremental-compile.md, "Calls of the wrong arity").
+    call : Norm (FC -> Name -> List RCLocal -> Core RCExp)
+    call fc n locs = case !(arityOf n) of
+        Nothing => pure $ RAppName fc Nothing n locs
+        Just a =>
+            if length locs < a then pure $ RUnderApp fc n (minus a (length locs)) locs
+            else case splitAt a locs of
+                (_, []) => pure $ RAppName fc Nothing n locs
+                (now, x :: rest) => do
+                    i <- freshVarId
+                    pure $ RLet fc i RBoxed (RAppName fc Nothing n now) (RApp fc Nothing (RCLoc i) (x ::: rest))
 
     normalizeConAlt : Norm (Frame -> NamedConAlt -> Core RConAlt)
     normalizeConAlt fr (MkNConAlt n ci tag args body) = do
@@ -875,7 +916,8 @@ checkForeignReturn n ret =
 
 ||| One top-level definition, then the lambdas lifted out of it, newest
 ||| first, and their `LiftInfo`s.
-normalizeTop : {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+normalizeTop : {auto c : Ref Ctxt Defs} -> {auto ar : Ref Arities ArityTable} ->
+               {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
                Name -> NamedDef -> Core (List (Name, RCDef), List (Name, LiftInfo))
 normalizeTop n d = do
     l <- newRef Lifts (MkLiftState n 0 [] [])
@@ -898,15 +940,20 @@ normalizeTop n d = do
 ||| aren't literals (a constructor argument not yet inlined) is left
 ||| out with its lifts, to fail at link time only if it is used.
 export
-normalizeProgram : {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
+normalizeProgram : {auto c : Ref Ctxt Defs} -> {auto v : Ref VarId Int} -> {auto st : Ref StructTable (SortedMap String (List (String, CFType)))} ->
                    (incremental : Bool) -> Maybe NamedCExp -> List (Name, FC, NamedDef) ->
                    Core (List (Name, RCDef), SortedMap Name LiftInfo)
 normalizeProgram incremental main defs = do
     let mainDef = maybe [] (\m => [(MN "__mainExpression" 0, MkNmFun [] m)]) main
+    ar <- newRef Arities (MkArityTable (fromList (mapMaybe funArity defs)) incremental)
     groups <- traverse one (mainDef ++ map (\(n, _, d) => (n, d)) defs)
     pure (foldr (\(ds, _), acc => ds ++ acc) [] groups, fromList (foldr (\(_, is), acc => is ++ acc) [] groups))
   where
-    one : (Name, NamedDef) -> Core (List (Name, RCDef), List (Name, LiftInfo))
+    funArity : (Name, FC, NamedDef) -> Maybe (Name, Nat)
+    funArity (n, _, MkNmFun args _) = Just (n, length args)
+    funArity _ = Nothing
+
+    one : {auto ar : Ref Arities ArityTable} -> (Name, NamedDef) -> Core (List (Name, RCDef), List (Name, LiftInfo))
     one (n, d) =
         if not incremental then normalizeTop n d
         else catch (normalizeTop n d)
