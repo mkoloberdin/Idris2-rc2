@@ -457,6 +457,42 @@ Each of these three was found and fixed on real code (a genuine
 `prelude` modules build cleanly under `--inc rc2` with zero errors and
 zero "no incremental compile data" warnings.
 
+## Calls of the wrong arity
+
+For a whole program, upstream's `getCompileData` makes every call of a
+global take as many arguments as the function has parameters
+(`Compiler.Inline.fixArityTm`: fewer becomes a lambda, more applies the
+result to the rest). `getIncCompileData` does not. So a module can call a
+function with fewer arguments than it takes:
+
+```idris
+two x = let local : Int -> Int
+            local = prim__add_Int x
+         in use local
+```
+
+`local` takes `x` and its own argument, and `two` calls it with `x`
+alone. `normalize` lowered every such call to `RAppName`, a call with
+all its arguments: the C call had too few arguments, and once `LateInline`
+copied the body in, it read a parameter that nothing bound.
+
+`normalize` (`Compiler.RC2.RC`, `call`) now looks up how many parameters the
+function takes, and lowers a call with fewer arguments to `RUnderApp`, and
+one with more to an `RAppName` with as many, applied (`RApp`) to the rest.
+The arity is that of the definition in `defs`; in an incremental compile,
+a name defined in another module has the arity of its compiled definition
+(`compexpr`), which is what that module's own build gave it: an exported
+function is a root, so `DeadArgs` and `ArityRaiseCExp` keep its
+parameters. A whole program has every definition in `defs`, and already
+had its arities fixed, so nothing changes there.
+
+`LateInline` also splices a call only when it has an argument for each
+parameter (#419): with `zip`, a short call left a parameter unbound and a
+long one lost its last arguments.
+
+`rc2/tests/Test199InlineCallArity` builds a program with `--inc rc2`
+and runs it.
+
 ## Known limitation (decided, not a bug to fix): no C struct support under `--inc rc2`
 
 Rebuilding `base.ipkg` incrementally next (same `--inc rc2`, prelude
