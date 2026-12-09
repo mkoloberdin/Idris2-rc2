@@ -129,6 +129,12 @@ isNativeRep : Rep -> Bool
 isNativeRep RBoxed = False
 isNativeRep _ = True
 
+||| Whether `rep` is Boxed.
+export
+isBoxed : Rep -> Bool
+isBoxed RBoxed = True
+isBoxed _ = False
+
 ||| Constructors whose cells are real heap objects with an `args` array.
 export
 heapCon : ConInfo -> Bool
