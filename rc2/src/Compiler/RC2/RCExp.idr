@@ -697,6 +697,11 @@ children (RMemoize _ _ _ k) = [k]
 children (RJoin _ _ _ scope body) = [scope, body]
 children _ = []
 
+||| The nodes of `e`, the root included, over `children`.
+export
+nodeCount : RCExp -> Nat
+nodeCount e = S (sum (map nodeCount (children e)))
+
 
 ||| Why a node names a local. The walks that ask "is this local mentioned?" differ in which of these they
 ||| count, and the difference is mostly the phase they run in: before RC annotation (`ConstFold`,
