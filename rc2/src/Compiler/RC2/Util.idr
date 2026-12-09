@@ -16,6 +16,7 @@ import Core.Context
 
 import Data.SortedMap
 import Data.SortedSet
+import Data.Vect
 
 %default total
 
@@ -176,3 +177,24 @@ raiseFixpoint callee reaching tbl =
         let ps' = SortedSet.fromList (filter (\n => contains n ps || any (maybe False (\g => contains g ps) . callee) (tailsOf n))
                                              (Prelude.toList closed))
         in if length (Prelude.toList ps') == length (Prelude.toList ps) then ps' else reach closed ps'
+
+||| The direct subexpressions of `e`.
+export
+subs : NamedCExp -> List NamedCExp
+subs (NmLet _ _ v b) = [v, b]
+subs (NmApp _ f as) = f :: as
+subs (NmLam _ _ b) = [b]
+subs (NmCon _ _ _ _ as) = as
+subs (NmOp _ _ as) = toList as
+subs (NmExtPrim _ _ as) = as
+subs (NmForce _ _ t) = [t]
+subs (NmDelay _ _ t) = [t]
+subs (NmConCase _ sc alts def) = sc :: map (\(MkNConAlt _ _ _ _ b) => b) alts ++ maybe [] pure def
+subs (NmConstCase _ sc alts def) = sc :: map (\(MkNConstAlt _ b) => b) alts ++ maybe [] pure def
+subs _ = []
+
+||| Whether the local `x` is read anywhere in `e`.
+export covering
+mentions : Name -> NamedCExp -> Bool
+mentions x (NmLocal _ y) = x == y
+mentions x e = any (mentions x) (subs e)
