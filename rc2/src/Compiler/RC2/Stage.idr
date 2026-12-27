@@ -64,6 +64,7 @@ data Stage : Type where
      NoDropNullParams : Stage
      NoCafEval : Stage
      NoDropSpec : Stage
+     NoBorrowParams : Stage
      NoFoldrLoop : Stage
 
 
@@ -116,6 +117,7 @@ stageDirective NoJoinPoints = "nojoinpoints"
 stageDirective NoDropNullParams = "nodropnullparams"
 stageDirective NoCafEval = "nocafeval"
 stageDirective NoDropSpec = "nodropspec"
+stageDirective NoBorrowParams = "noborrowparams"
 stageDirective NoFoldrLoop = "nofoldrloop"
 
 
@@ -168,6 +170,7 @@ allStages = [
     NoDropNullParams,
     NoCafEval,
     NoDropSpec,
+    NoBorrowParams,
     NoFoldrLoop
   ]
 
@@ -221,7 +224,8 @@ inAllStages NoJoinPoints = There (There (There (There (There (There (There (Ther
 inAllStages NoDropNullParams = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There Here)))))))))))))))))))))))))))))))))))))))))
 inAllStages NoCafEval = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (Here)))))))))))))))))))))))))))))))))))))))))))
 inAllStages NoDropSpec = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (Here))))))))))))))))))))))))))))))))))))))))))))
-inAllStages NoFoldrLoop = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (Here)))))))))))))))))))))))))))))))))))))))))))))
+inAllStages NoBorrowParams = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There Here))))))))))))))))))))))))))))))))))))))))))))
+inAllStages NoFoldrLoop = There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (There (Here))))))))))))))))))))))))))))))))))))))))))))))
 
 ||| A stage that runs only when its directive is given.
 public export
