@@ -807,6 +807,10 @@ doc/manual/
 - `cgi`は`SIGKILL`を受けても止まらない子(D状態)を専用のスレッドで回収する。回収を待つ接続が
   あるわけではないが、そのスレッドは子が戻るまで残る。
 
+## `libs/sqlite`(`Database.SQLite`)の残り
+
+`libs/sqlite/TODO.md`にまとめてある。
+
 ## HTTPクライアントの一本化の残り
 
 `Network.Async.HTTP.Client.Curl`(`libs/web/doc/async-http-client.md`)ができ、
