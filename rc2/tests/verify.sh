@@ -496,6 +496,7 @@ LEAK_SENSITIVE_TESTS+=" Test217LateCells"
 # listed here is fixed (the fastPack/fastConcat ones: see
 # rc2/doc/fastpack-fix.md, regression test Test46FastPackUnconditional).
 declare -A KNOWN_LEAK_BYTES=( )
+LEAK_SENSITIVE_TESTS+=" Test230Powers"
 
 LEAK_SENSITIVE_TESTS+=" Test225KnownForces"
 
