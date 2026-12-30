@@ -192,6 +192,7 @@ program's generated C.
 | `Test99DeadArgs` | unused `where` arguments removed (`doc/dead-args.md`) | refc valgrind |
 | `Test22BranchSinking` | a let moved into the one branch that reads it (`doc/branch-sinking.md`) | refc valgrind C |
 | `Test217LateCells` | Allocate a pair, closure or delay only on paths that use it. Check field evaluation order and compare the dump with `nosink`. | refc valgrind check.sh |
+| `Test226SinkCalls` | a call whose result one branch reads moves into it when the callee can do nothing but return it, and stays in front when it is an action, may trap or applies an unknown function (`doc/branch-sinking.md`, "Calls"); `check.sh` asserts the place of every call | refc valgrind check.sh |
 | `Test79DupMerge` | adjacent `dup`s merged, `dup`/`drop` and `dup`/`postDrop` pairs cancelled (not against a consuming Integer op), alias `let x = w; drop [x]` renamed, unused constructor fields blanked by `DeadVars` (Section 7) | refc valgrind check.sh |
 | `Test36ReuseOfferUniqueLeak` | reuse offer dropping an unreferenced field on the unique path | refc valgrind |
 | `Test174OwnershipLeaks/IORefExtPrimLeak` | `RExtPrim` arguments annotated (IORef leak) | refc valgrind |
