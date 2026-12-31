@@ -59,6 +59,7 @@ data Sub msg
   | OnResize (Len -> Len -> msg)
   | Every String Nat msg               -- a key naming the timer, the period in ms, the message
   | OnTerminate msg                    -- SIGINT, SIGTERM or SIGHUP; without it they quit
+  | MinSize Len Len (Len -> Len -> Node msg)  -- below these columns and rows the view gives way to this, built from the size there is; the focus waits for the view
 
 export covering
 mapCmd : (a -> b) -> Cmd a -> Cmd b
@@ -82,6 +83,32 @@ mapSub _ MouseFocus = MouseFocus
 mapSub f (OnResize g) = OnResize (\c, r => f (g c r))
 mapSub f (Every k ms m) = Every k ms (f m)
 mapSub f (OnTerminate m) = OnTerminate (f m)
+mapSub f (MinSize w h n) = MinSize w h (\c, r => mapNode f (n c r))
+
+||| A notice for `MinSize w h`: the terminal is `cols` x `rows` and needs to
+||| be at least `w` x `h`. A program in another language words its own.
+export
+sizeNotice : (w, h : Len) -> (cols, rows : Len) -> Node msg
+sizeNotice w h cols rows =
+  text ("The terminal is too small (" ++ show cols ++ " x " ++ show rows
+        ++ "). Please make it at least " ++ show w ++ " x " ++ show h ++ ".")
+
+||| The notice of the first `MinSize` that the size does not meet, if any.
+export
+noticeAt : (cols, rows : Len) -> List (Sub msg) -> Maybe (Node msg)
+noticeAt cols rows subs =
+  case mapMaybe tooSmall subs of
+    (n :: _) => Just n
+    [] => Nothing
+  where
+    tooSmall : Sub msg -> Maybe (Node msg)
+    tooSmall (MinSize w h n) = if cols < w || rows < h then Just (n cols rows) else Nothing
+    tooSmall _ = Nothing
+
+||| The view, or the notice of the first `MinSize` that the size does not meet.
+export
+viewAt : (cols, rows : Len) -> List (Sub msg) -> Lazy (Node msg) -> Node msg
+viewAt cols rows subs v = fromMaybe v (noticeAt cols rows subs)
 
 ||| Put the timers of a component's subscriptions under a name of their own:
 ||| two components may then use the same `Every` key. Apply it to the whole
@@ -263,18 +290,15 @@ currentView env = do
   model <- readIORef env.modelRef
   focus0 <- readIORef env.focus
   fkey <- readIORef env.focusKey
-  let view = env.prog.view model
-      first@(_, _, keys0) = resolve focus0 view
-      count = length keys0
-      byKey = fkey >>= \k => indexOf (Just k) keys0 0
-      focus1 = fromMaybe focus0 byKey
-      focus2 = if focus1 >= count && focus1 > 0 then count `minus` 1 else focus1
-      (node, hs, keys) = if focus2 == focus0 then first else resolve focus2 view
-  writeIORef env.focus focus2
-  writeIORef env.handlers hs
-  writeIORef env.focusKeys keys
-  writeIORef env.focusKey (join (getAt focus2 keys))
-  pure node
+  (cols, rows) <- readIORef env.size
+  case noticeAt cols rows (env.prog.subs model) of
+    -- The view is not built while a notice of `MinSize` takes its place, and
+    -- the focus is kept as it is, for the view when the screen grows again.
+    -- A notice is not meant to hold focusables; any it has get no keys.
+    Just notice => do
+      writeIORef env.handlers []
+      pure (fst (resolve 0 notice))
+    Nothing => withView focus0 fkey (env.prog.view model)
   where
     indexOf : Maybe String -> List (Maybe String) -> Nat -> Maybe Nat
     indexOf _ [] _ = Nothing
@@ -311,6 +335,20 @@ currentView env = do
             let (k', hs, kk, i') = go i k
                 (ks', hs', kk', i'') = goList i' ks
             in (k' :: ks', hs ++ hs', kk ++ kk', i'')
+
+    withView : Nat -> Maybe String -> Node msg -> IO (Node msg)
+    withView focus0 fkey view = do
+      let first@(_, _, keys0) = resolve focus0 view
+          count = length keys0
+          byKey = fkey >>= \k => indexOf (Just k) keys0 0
+          focus1 = fromMaybe focus0 byKey
+          focus2 = if focus1 >= count && focus1 > 0 then count `minus` 1 else focus1
+          (node, hs, keys) = if focus2 == focus0 then first else resolve focus2 view
+      writeIORef env.focus focus2
+      writeIORef env.handlers hs
+      writeIORef env.focusKeys keys
+      writeIORef env.focusKey (join (getAt focus2 keys))
+      pure node
 
 -- Move the focus to the focusable `i` of the view, and remember its key.
 setFocus : Env model msg -> Nat -> IO ()
