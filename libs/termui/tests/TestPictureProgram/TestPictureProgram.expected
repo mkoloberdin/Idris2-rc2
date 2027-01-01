@@ -1,0 +1,19 @@
+Sixel: asked, about kitty too, half blocks, Sixel
+  told: undecided, then Sixel 10x20 256
+kitty: asked, about kitty too, half blocks, sent to kitty, kitty's characters, forgotten
+  told: undecided, then kitty 10x20
+both: asked, about kitty too, half blocks, Sixel
+  told: undecided, then Sixel 10x20 256
+Sixel, the size of a cell unknown: asked, about kitty too, half blocks
+  told: undecided, then half blocks, no size of a cell
+neither: asked, about kitty too, half blocks
+  told: undecided, then half blocks, no protocol
+no answer: asked, about kitty too, half blocks
+  told: undecided
+no picture: 
+  told: undecided
+ended before the answers: nothing left
+tmux: asked, half blocks, Sixel
+  told: undecided, then Sixel 10x20 256
+the Linux console: half blocks
+  told: half blocks, not asked

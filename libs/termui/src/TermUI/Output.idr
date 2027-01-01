@@ -8,10 +8,12 @@
 module TermUI.Output
 
 import Control.ANSI.CSI
+import Data.IORef
 import Data.List
 import Data.Maybe
 import Data.SortedMap
 import TermUI.Frame
+import TermUI.Graphics
 import TermUI.Len
 import TermUI.Style
 import TermUI.Width
@@ -55,8 +57,10 @@ sgr s =
 
 record St where
   constructor MkSt
+  graphics : Graphics
   depth : ColorDepth
-  out : List String            
+  out : List String
+  pictured : List PictureCell       -- the cells of pictures written, the last first
   cursor : Maybe (Len, Len)
   current : Maybe Style
 
@@ -67,23 +71,41 @@ glyphWidth c = max 1 (charWidth c)
 isBlock : Char -> Bool
 isBlock g = ord g >= 0x2580 && ord g <= 0x259F
 
+-- Write a cell that shows `chars` in a style the terminal has.
+emit : (fw, x, y, width : Len) -> St -> List Char -> Style -> St
+emit fw x y width st chars shown =
+  let moved = if st.cursor == Just (x, y) then [] else [cursorMove (cast (y + 1)) (cast (x + 1))]
+      styled = if st.current == Just shown then [] else [sgr shown]
+      next = x + width
+  in { out := pack chars :: styled ++ moved ++ st.out
+     , cursor := if next >= fw then Nothing else Just (next, y)
+     , current := Just shown } st
+
 emitCell : Len -> Len -> Len -> St -> Cell -> St
 emitCell fw x y st c =
-  let moved = if st.cursor == Just (x, y) then [] else [cursorMove (cast (y + 1)) (cast (x + 1))]
-      -- block elements (the half blocks of pixels) show both colours as shapes
-      shown = if isBlock c.glyph then reduceColors st.depth c.style else reduceStyle st.depth c.style
-      styled = if st.current == Just shown then [] else [sgr shown]
-      next = x + glyphWidth c.glyph
-  in MkSt st.depth (pack (c.glyph :: c.combining) :: styled ++ moved ++ st.out)
-          (if next >= fw then Nothing else Just (next, y))
-          (Just shown)
+  -- block elements (the half blocks of pixels) show both colours as shapes
+  let shown = if isBlock c.glyph then reduceColors st.depth c.style else reduceStyle st.depth c.style
+  in emit fw x y (glyphWidth c.glyph) st (c.glyph :: c.combining) shown
+
+-- Write a cell of a picture: the characters that kitty puts it in place of, or
+-- a blank for a picture that is drawn over it.
+emitPicture : Len -> Len -> Len -> St -> PictureCell -> Style -> St
+emitPicture fw x y st pc s =
+  let shown = reduceStyle st.depth s
+      noted = { pictured $= (pc ::) } st
+  in case st.graphics of
+       Placeholders _ _ =>
+         emit fw x y 1 noted (placeholder pc.key pc.col pc.row) ({ fg := keyColor pc.key } shown)
+       _ => emit fw x y 1 noted [' '] shown
 
 -- The output for the cells of `next` that are not as `prev` shows them (nothing
--- is shown if `prev` is `Nothing`), written from the state `start`.
-diffCore : Maybe Frame -> Frame -> St -> IO String
-diffCore prev next start = do
+-- is shown if `prev` is `Nothing`), written from the state `start`, and the
+-- cells of pictures among them. The cells of the pictures `again` are written
+-- even where they are the same.
+diffCore : (again : List Bits32) -> Maybe Frame -> Frame -> St -> IO (String, List PictureCell)
+diffCore again prev next start = do
   st <- goRows (span 0 next.frameHeight) start
-  pure (if null st.out then "" else concat (reverse ("\ESC[0m" :: st.out)))
+  pure (if null st.out then "" else concat (reverse ("\ESC[0m" :: st.out)), reverse st.pictured)
   where
     goCols : Len -> Len -> St -> IO St
     goCols y x st =
@@ -91,12 +113,29 @@ diffCore prev next start = do
         g <- glyphAt next x y
         if g == continuation then goCols y (x + 1) st else do
           same <- maybe (blankAt next x y) (\p => sameAt p next x y) prev
-          st' <- if same then pure st else emitCell next.frameWidth x y st <$> getCell next x y
+          pc <- if same && null again then pure Nothing else pictureCellAt next x y
+          st' <- if same && not (maybe False (\p => elem p.key again) pc) then pure st else do
+            c <- getCell next x y
+            pure (maybe (emitCell next.frameWidth x y st c)
+                        (\p => emitPicture next.frameWidth x y st p c.style) pc)
           goCols y (x + glyphWidth g) st'
 
     goRows : List Len -> St -> IO St
     goRows [] st = pure st
     goRows (y :: ys) st = goCols y 0 st >>= goRows ys
+
+-- The pictures of `next` that have a changed cell or had one.
+touched : (prev, next : Frame) -> IO (List Bits32)
+touched prev next =
+  nub . concat . concat <$> traverse (\y => traverse (at y) (span 0 next.frameWidth)) (span 0 next.frameHeight)
+  where
+    keyIn : Frame -> Len -> Len -> IO (List Bits32)
+    keyIn f x y = maybe [] (\c => [c.key]) <$> pictureCellAt f x y
+
+    at : Len -> Len -> IO (List Bits32)
+    at y x = do
+      same <- sameAt prev next x y
+      if same then pure [] else (++) <$> keyIn prev x y <*> keyIn next x y
 
 -- How a row of `next` and the row `k` below it in `prev` compare.
 data Match = NoMatch | BlankMatch | RowMatch
@@ -160,38 +199,65 @@ scrolls prev next = do
 searchFrom : Nat
 searchFrom = 192
 
+||| What to write to turn the screen showing one frame into another.
+public export
+record Update where
+  constructor MkUpdate
+  erase : String                  -- empties the screen first, where it has to be drawn anew
+  cells : String
+  pictured : List PictureCell     -- the cells of pictures written, row by row
+
 ||| The output that turns the screen showing `prev` into `next`, on a terminal
-||| of the colour depth: each colour is written as the nearest one the terminal
-||| has (`reduceStyle`). Without a previous frame (or after a resize) the screen
-||| is cleared first. When rows have scrolled, the terminal is asked to scroll
-||| them (a scroll region and `CSI S` or `CSI T`) and only what is still
-||| different is written, if that is shorter.
+||| that shows pictures in the given way and has the colour depth: each colour
+||| is written as the nearest one the terminal has (`reduceStyle`). Without a
+||| previous frame (or after a resize) the screen is cleared first. When rows
+||| have scrolled, the terminal is asked to scroll them (a scroll region and
+||| `CSI S` or `CSI T`) and only what is still different is written, if that is
+||| shorter. tmux drops an image that anything is written over, so there a
+||| picture with a change in it is drawn again as a whole.
 export
-diffFramesFor : ColorDepth -> Maybe Frame -> Frame -> IO String
-diffFramesFor depth prev0 next =
+frameUpdate : (tmux : Bool) -> Graphics -> ColorDepth -> Maybe Frame -> Frame -> IO Update
+frameUpdate tmux graphics depth prev0 next =
   case prev0 of
     Just p =>
       if p.frameWidth == next.frameWidth && p.frameHeight == next.frameHeight
          then do
-           plain <- diffCore (Just p) next (MkSt depth [] Nothing Nothing)
+           fixed <- drawnOver p
+           again <- if tmux && fixed then touched p next else pure []
+           plain <- uncurry (MkUpdate "") <$> diffCore again (Just p) next (from [] Nothing)
            -- a small difference is not worth the search
-           if length plain < searchFrom then pure plain else do
+           if fixed || length plain.cells < searchFrom then pure plain else do
              cands <- scrolls p next
              scrolled <- traverse (viaScroll p) cands
-             pure (foldl (\best, s => if length s < length best then s else best) plain scrolled)
+             pure (foldl (\best, u => if length u.cells < length best.cells then u else best) plain scrolled)
          else fresh
     Nothing => fresh
   where
-    fresh : IO String
-    fresh = diffCore Nothing next (MkSt depth [eraseScreen All, "\ESC[0m"] Nothing Nothing)
+    from : List String -> Maybe Style -> St
+    from out = MkSt graphics depth out [] Nothing
+
+    fresh : IO Update
+    fresh = uncurry (MkUpdate ("\ESC[0m" ++ eraseScreen All)) <$> diffCore [] Nothing next (from [] Nothing)
+
+    -- Terminals differ in what a scroll region does to a Sixel image.
+    drawnOver : Frame -> IO Bool
+    drawnOver p =
+      case graphics of
+        Sixel _ _ _ => (\a, b => not (null a && null b)) <$> readIORef p.pictures <*> readIORef next.pictures
+        _ => pure False
 
     -- The scroll, then the difference between what the terminal shows and `next`.
-    viaScroll : Frame -> (Len, Len, Len) -> IO String
+    viaScroll : Frame -> (Len, Len, Len) -> IO Update
     viaScroll p (top, bottom, k) = do
       shifted <- shiftRows p top bottom k
       let (n, command) = if k > 0 then (k, "S") else (negate k, "T")
           scroll = "\ESC[0m\ESC[" ++ show (top + 1) ++ ";" ++ show (bottom + 1) ++ "r\ESC[" ++ show n ++ command ++ "\ESC[r"
-      diffCore (Just shifted) next (MkSt depth [scroll] Nothing (Just (settle plain)))
+      uncurry (MkUpdate "") <$> diffCore [] (Just shifted) next (from [scroll] (Just (settle plain)))
+
+||| `frameUpdate` as one string, for frames whose pictures are dots.
+export
+diffFramesFor : ColorDepth -> Maybe Frame -> Frame -> IO String
+diffFramesFor depth prev next = (\u => u.erase ++ u.cells) <$> frameUpdate False Dots depth prev next
 
 ||| `diffFramesFor TrueColor`: every colour written as it is.
 export

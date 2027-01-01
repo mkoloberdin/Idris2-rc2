@@ -35,7 +35,9 @@ dumped as text (`frameLines`), which is how the tests look at results.
 | `TermUI.Width` | cell width of a character (0, 1 or 2) |
 | `TermUI.Cell` | the packed cell of a frame and a canvas, and how a character is stored in a grid of them |
 | `TermUI.Canvas` | a grid of cells a program draws into (`putCell`, `putString`, `fillRect`, or two pixels to a cell with `setPixel`) and shows with `canvas` |
-| `TermUI.Node` | the EDSL: `box`, `row`, `column`, `text`, `canvas`, `spacer`, props |
+| `TermUI.Picture` | a rectangle of RGB pixels, shown with `picture`, and its scaling |
+| `TermUI.Graphics` | what a terminal can show of a picture: the question that finds out, Sixel and kitty's protocol |
+| `TermUI.Node` | the EDSL: `box`, `row`, `column`, `text`, `canvas`, `picture`, `spacer`, props |
 | `TermUI.Layout` | flexbox-like placement, text wrapping |
 | `TermUI.Frame` | cell grid, painter, `render` |
 | `TermUI.Output` | frame diff to ANSI, SGR generation, for a colour depth |
@@ -196,7 +198,7 @@ painter touches on each write). A cell is four `Bits32` words:
 | 0 | glyph: the code point xor `' '` |
 | 4 | foreground colour |
 | 8 | background colour |
-| 12 | attributes (bits 0-7); bit 8 is set when the cell has combining marks |
+| 12 | attributes (bits 0-7); bit 8 is set when the cell has combining marks; bits 9-31 are for the cells of a picture (see "Pictures") |
 
 - A colour has its kind in the top byte: `Default` (and `Inherit`, which a cell
   never keeps) is 0, `Indexed n` is `0x01000000 + n`, `RGB r g b` is
@@ -263,6 +265,90 @@ setPixel c 10 5 (RGB 255 200 0)             -- a star
   as two pixels of its background, and setting one of its pixels replaces
   the text.
 - Pixels need colours: on a `Mono` terminal they show only as inverse.
+
+## Pictures
+
+`picture cols rows p` shows a `Picture`, a rectangle of RGB pixels, in `cols` x
+`rows` cells: as large as fits there without being distorted, in the middle.
+
+```idris
+p <- newPicture 320 240 (\x, y => (cast x, cast y, 128))   -- or pictureFromRGB 320 240 buffer
+...
+view = box [border Single] [picture 40 (pictureRows 40 p) p]
+```
+
+How it looks depends on the terminal (`TermUI.Graphics`):
+
+| The terminal has | The picture is | For example |
+|---|---|---|
+| Sixel | an image | xterm started as `xterm -ti vt340`, mlterm, foot, WezTerm |
+| kitty's protocol, without Sixel | an image | kitty, Ghostty |
+| neither | half blocks, two dots to a cell | xterm as it starts by default |
+
+- The program does nothing for this. When a view has its first picture, the
+  runtime asks the terminal (`graphicsQuery`), draws half blocks meanwhile and
+  draws the image when the answers are there. A program without pictures asks
+  nothing. A terminal without colours and the Linux console are not asked.
+  A program that ends or stops before the answers waits for them, until a second
+  after the question at most, and drops them with what was typed meanwhile:
+  otherwise the shell would get them as if they were typed.
+- A program that wants to know subscribes with `OnPictures f`. It is told a
+  `PictureMode` at the start and when it changes: `Undecided` (no picture yet,
+  or no answer), `Images g` with the protocol and the size of a cell, or
+  `HalfBlocks why` (`NotAsked`, `NoProtocol` or `NoCellSize`).
+  `examples/Picture.idr` shows it on the screen.
+- A `Picture` does not change: show another one for an animation. It is known
+  by a hash of its pixels, so making an equal one again costs no new output.
+  `pictureFromRGB` takes a buffer of 3 bytes a pixel. Reading image files is
+  not part of termui, and pixels have no transparency.
+- `pictureRows cols p` is the height that fits a width, for
+  `withWidth (\w => picture w (pictureRows w p) p)`. A picture has at most
+  297 columns and rows. A box around it with a smaller size cuts it, as it
+  does a canvas.
+
+A picture takes part in the frame cell by cell. A cell of one has bit 9 of the
+attribute word, its column and row in the picture (11 bits each) in the bits
+above, and in the word of the foreground a key made from the pixels and the
+size in cells. Comparing frames, clipping, and a menu drawn over a picture then
+work as for text, and only the cells that changed are drawn again.
+
+- Kitty's protocol is used with its Unicode placeholders: the picture is sent
+  once, at the size it is shown at or smaller, and each cell is a character
+  (U+10EEEE) with marks for the row and the column and the key as its colour.
+  The terminal moves and erases it like text. It is told to forget a picture
+  that is not in the view any more, and all of them at the end.
+- Sixel draws on top of the cells. The cells that changed are blanked, put
+  together to rectangles (`patches`), and each is drawn as an image of its own,
+  none over 1000 pixels a side, which is as large as xterm takes them. The
+  colours are a cube of as many levels as the registers of the terminal allow
+  (10 for 1000 and more, 6 for 256) with ordered dithering, which goes by the
+  position in the picture, so the rectangles meet without a seam. While a
+  picture is on the screen no rows are scrolled by the terminal.
+- A terminal scrolls when a Sixel image ends on its last row, so there a
+  picture is half blocks.
+- tmux (`inTmux`: `TMUX` is set, or `TERM` starts with `tmux` or
+  `screen`) keeps the images
+  itself and passes them on to the terminal around it, from version 3.4 on if
+  it was built with Sixel. It differs in this:
+  - It drops an image that anything is written over. A picture with a change in
+    it is therefore drawn again as a whole, around what covers it.
+  - It says that it has 1024 registers whatever the terminal has, and a
+    terminal with 256 takes the numbers modulo that and shows wrong colours. So
+    256 are used, each of them defined, as xterm refuses what tmux makes of one
+    that is not.
+  - It takes an image to end at a multiple of six pixels and, before 3.6, fills
+    the rest of the last cells. So an image ends at the last multiple that fits:
+    up to five lines of dots are missing at its lower end, and the rectangles
+    go down as far as they can, to have few such ends (`patchesDown`).
+  - It makes an image smaller by leaving dots out when the cells it told of
+    (16 x 32 when it did not know) are not those of the terminal. For that size
+    the dither pattern is made of 2 x 2 dots, which survives this.
+  - It is not asked about kitty's protocol: it takes the question for a title.
+- Sixel needs the size of a cell in pixels: from the window size of the
+  terminal (`TIOCGWINSZ`), else from its answer to `CSI 16 t`. Without either
+  the picture stays half blocks.
+- Sixel comes first, because some terminals (WezTerm, Konsole) have both, and
+  the answer to kitty's question does not tell whether they show placeholders.
 
 ## Width-aware nodes
 
@@ -513,12 +599,13 @@ to do with it.
 SIGHUP, SIGPIPE, SIGCONT, SIGTTOU and SIGTTIN in the calling thread and reads them through a signalfd;
 together with the terminal input and the timerfds of `addTimer`/`addOneShot`
 they are waited on with one epoll. `waitEvents` returns the events as values:
-`EInput`, `EResize`, `ETimer`, `ETerminate` (at most one per wake-up),
+`EInput`, `EAnswer` (what the terminal says when asked), `EResize`, `ETimer`, `ETerminate` (at most one per wake-up),
 `EResume` (SIGCONT), `EEndOfInput` (the input was closed or failed; SIGPIPE is dropped, so a
 closed output shows up as a failed write instead of killing the process).
 A timer of 0 ms fires after 1 ms (an all-zero timerfd value would disarm it).
 
-Input is decoded by `parseInput`, a pure incremental parser. A byte sequence
+Input is decoded by `parseTerminal`, a pure incremental parser, which tells the
+terminal's answers from keys (`parseInput` drops them). A byte sequence
 that may continue (a lone ESC, a half CSI, a half UTF-8 character) is kept until
 the next read. The loop arms an internal 30 ms one-shot timer whenever such a
 tail exists, so a lone ESC becomes the Escape key after 30 ms of silence on
@@ -555,7 +642,7 @@ the terminal restored.
   so it is meant for short actions), `Batch`.
 - `Sub`: `OnInput` (keys, and pastes, that the focused node did not take),
   `OnMouse` (see below),
-  `OnResize` (the size is delivered once at the start as well), `Every key ms msg` (a periodic timer; the runtime starts, stops
+  `OnResize` (the size is delivered once at the start as well), `OnPictures` (how the terminal shows pictures, see "Pictures"; told at the start too), `Every key ms msg` (a periodic timer; the runtime starts, stops
   and retimes timers when the list returned by `subs` changes, keyed by the
   string `key`; a component wraps its subscriptions in `scopeSub name` so that
   its keys cannot meet those of another component; within a scope a key names one
