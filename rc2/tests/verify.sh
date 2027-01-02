@@ -275,6 +275,24 @@ report_pass() { echo "PASS  $1"; pass=$((pass + 1)); }
 report_fail() { echo "FAIL  $1${2:+ ($2)}"; fail=$((fail + 1)); failed_names+=("$1"); }
 report_known() { echo "KNOWN $1 ($2 -- see KNOWN-BUGS.md)"; known=$((known + 1)); }
 
+# Read the script's reports in this shell and keep its exit status too.
+run_checks() {
+    local label=$1 before=$fail status line log="$TMP/${1}_check.log"
+    shift
+    "$@" > "$log" 2>&1
+    status=$?
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "PASS  "*) report_pass "${line#PASS  }" ;;
+            "FAIL  "*) report_fail "${line#FAIL  }" ;;
+            *) echo "$line" ;;
+        esac
+    done < "$log"
+    if [ "$status" -ne 0 ] && [ "$fail" -eq "$before" ]; then
+        report_fail "$label" "${1##*/} exited $status"
+    fi
+}
+
 echo "=== Build ==="
 if [ "$SKIP_BUILD" -eq 1 ]; then
     echo "SKIP  build (--skip-build)"
@@ -612,13 +630,7 @@ for name in $ALL_TESTS; do
     # must have fired). Called as `check.sh BUILD_DIR NAME`; prints
     # PASS/FAIL lines like tsan.sh.
     if [ -x "$RC2_DIR/tests/$name/check.sh" ]; then
-        while IFS= read -r line; do
-            case "$line" in
-                "PASS  "*) report_pass "${line#PASS  }" ;;
-                "FAIL  "*) report_fail "${line#FAIL  }" ;;
-                *) echo "$line" ;;
-            esac
-        done < <("$RC2_DIR/tests/$name/check.sh" "$TMP" "$name" 2>&1)
+        run_checks "$name" "$RC2_DIR/tests/$name/check.sh" "$TMP" "$name"
     fi
 
     # An output diff and valgrind both miss a drop that is one too many.
@@ -794,13 +806,7 @@ fi
 if [ "$DO_TSAN" -eq 1 ]; then
     echo
     echo "=== ThreadSanitizer (tsan.sh) ==="
-    while IFS= read -r line; do
-        case "$line" in
-            "PASS  "*) report_pass "${line#PASS  }" ;;
-            "FAIL  "*) report_fail "${line#FAIL  }" ;;
-            *) echo "$line" ;;
-        esac
-    done < <("$SCRIPT_DIR/tsan.sh" 2>&1)
+    run_checks tsan "$SCRIPT_DIR/tsan.sh"
 fi
 
 if [ "$SELECTING" -eq 0 ]; then
@@ -813,43 +819,19 @@ fi
 
 echo
 echo "=== cell pool stress (pool/run.sh) ==="
-while IFS= read -r line; do
-    case "$line" in
-        "PASS  "*) report_pass "${line#PASS  }" ;;
-        "FAIL  "*) report_fail "${line#FAIL  }" ;;
-        *) echo "$line" ;;
-    esac
-done < <("$SCRIPT_DIR/pool/run.sh" 2>&1)
+run_checks pool "$SCRIPT_DIR/pool/run.sh"
 
 echo
 echo "=== String primitives against a model (strings/run.sh) ==="
-while IFS= read -r line; do
-    case "$line" in
-        "PASS  "*) report_pass "${line#PASS  }" ;;
-        "FAIL  "*) report_fail "${line#FAIL  }" ;;
-        *) echo "$line" ;;
-    esac
-done < <("$SCRIPT_DIR/strings/run.sh" 2>&1)
+run_checks strings "$SCRIPT_DIR/strings/run.sh"
 
 echo
 echo "=== libraries: staticlib, sharedlib, sharedruntime (library/run.sh) ==="
-while IFS= read -r line; do
-    case "$line" in
-        "PASS  "*) report_pass "${line#PASS  }" ;;
-        "FAIL  "*) report_fail "${line#FAIL  }" ;;
-        *) echo "$line" ;;
-    esac
-done < <("$SCRIPT_DIR/library/run.sh" 2>&1)
+run_checks library "$SCRIPT_DIR/library/run.sh"
 
 echo
 echo "=== the compiler package on RCExp built by hand (unit/run.sh) ==="
-while IFS= read -r line; do
-    case "$line" in
-        "PASS  "*) report_pass "${line#PASS  }" ;;
-        "FAIL  "*) report_fail "${line#FAIL  }" ;;
-        *) echo "$line" ;;
-    esac
-done < <("$SCRIPT_DIR/unit/run.sh" 2>&1)
+run_checks unit "$SCRIPT_DIR/unit/run.sh"
 fi
 
 echo
