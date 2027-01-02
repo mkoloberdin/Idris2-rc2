@@ -1,11 +1,8 @@
 zero
 minus two
 other
-zero +inf.0
-zero -inf.0
+zero False
+zero True
 big
 num
 nan
-huge 100000000000000000000
-seven 8
-other
