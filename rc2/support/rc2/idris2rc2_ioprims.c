@@ -240,9 +240,11 @@ void idris2rc2_threadCreate(pthread_t *tid, void *(*start)(void *), void *arg) {
   atomic_fetch_add_explicit(&threadsRunning, 1, memory_order_relaxed);
   int err = pthread_create(tid, threadStack != 0 ? &threadAttr : NULL, threadMain, s);
   if (err != 0) {
-    fprintf(stderr, "idris2rc2: thread creation failed: %s (thread stack: %zu bytes, see IDRIS2RC2_THREAD_STACK)\n",
-            strerror(err), threadStack);
-    _exit(1);
+    char message[1000];
+    snprintf(message, sizeof(message),
+             "thread creation failed: %s (thread stack: %zu bytes, see IDRIS2RC2_THREAD_STACK)",
+             strerror(err), threadStack);
+    idris2rc2_crashC(message);
   }
 }
 

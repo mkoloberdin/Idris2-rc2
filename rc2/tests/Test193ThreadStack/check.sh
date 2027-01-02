@@ -37,10 +37,12 @@ expect "2,000,000 levels with IDRIS2RC2_THREAD_STACK=1G under ulimit -s 4096" "$
 
 # On Linux a single 1 GiB stack cannot fit in a 512 MiB address space.
 if [ "$(uname -s)" = Linux ] && (ulimit -v 524288) 2>/dev/null; then
-    msg=$( (ulimit -v 524288 && IDRIS2RC2_THREAD_STACK=1G "$bin" 1) 2>&1)
+    out=$( (ulimit -v 524288 && IDRIS2RC2_THREAD_STACK=1G "$bin" failure) 2>"$TMP/${name}_failure.err")
     status=$?
+    expect "a failed fork flushes buffered stdout" "before fork" "$out"
+    msg=$(cat "$TMP/${name}_failure.err")
     case "$status:$msg" in
-        1:*"thread creation failed: "?*"1073741824 bytes, see IDRIS2RC2_THREAD_STACK"*)
+        1:"ERROR: thread creation failed: "?*"1073741824 bytes, see IDRIS2RC2_THREAD_STACK)")
             pass "insufficient address space for the thread stack" ;;
         *) fail "thread creation under ulimit -v 524288 returned $status: $msg" ;;
     esac

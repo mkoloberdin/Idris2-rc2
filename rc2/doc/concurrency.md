@@ -408,8 +408,9 @@ rc2base's `idris2rc2_fork_join`) therefore go through one function,
   groups of eight, a thread costs 27 microseconds with glibc's 2 MB,
   36 with 8 MB (the cost at the default limit, before and after) and
   41 with 16 MB.
-- **If `pthread_create` fails, the process exits with status 1.** The
-  diagnostic gives the reason, stack size and variable. There is no retry
+- **If `pthread_create` fails, `idris2rc2_crashC` reports the reason,
+  stack size and variable.** Its `exit(1)` flushes buffered output
+  written before the `fork`, even to a pipe. There is no retry
   with default attributes: where address space is short (`ulimit -s
   unlimited` with `ulimit -v 4000000`), 85 threads could be alive at
   once with glibc's 2 MB stacks and 50 with 16 MB, and a second try
